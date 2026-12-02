@@ -25,6 +25,22 @@ string text = Coolhand.WithContext(ctx, () => Summarise(input));
 - `Name` and `Description` apply only when the server creates the record; ingest never renames.
   `LogResponse.Warnings` reports declarations the server ignored (e.g. the public-key cap).
 
+## Experiment tags
+
+`DeclaredContext.Experiment` (or `.WithExperiment(key, arm, fingerprint)`) tags each captured log with
+the experiment arm it ran under, sent as `declared.experiment`, even with no workload or template
+declared. See [experiments.md](experiments.md) for registering and scoring experiments.
+
+- `Key` and `Arm` together; `Fingerprint` is optional (null counts as not given). `Key`: at most 255
+  characters, `Arm`: at most 100, each starting with an ASCII letter or digit and made of letters,
+  digits and `_.:#/?!-`. `Fingerprint`: 1-64 lowercase hex characters.
+- Unlike a bad workload or template, an invalid tag never throws: all three fields are dropped and the
+  block still runs. The first invalid tag in a process writes one warning (whatever `Silent` is, since
+  `WithContext` has no client to read it from); later ones are dropped quietly.
+- An inner context that sets `Experiment` replaces the outer tag as a whole; one that doesn't inherits
+  it, even if it declares a new workload or template. An inner context with an invalid tag clears the
+  outer one, so its calls never count toward the outer arm.
+
 ## Creating and renaming (private key)
 
 ```csharp

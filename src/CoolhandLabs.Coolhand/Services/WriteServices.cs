@@ -140,11 +140,8 @@ public sealed class ClientFileService : BaseService
             Log.Info("🚫 DRY RUN: Skipping updateClientFileStatus for client file " + id);
             return null;
         }
-        var request = NewRequest(HttpMethod.Patch, url);
-        request.Headers.TryAddWithoutValidation("Accept", "application/json");
-        request.Content = JsonBody(new JsonObject { ["client_file"] = new JsonObject { ["status"] = status } });
-        var text = await FetchOrThrowAsync(request, "Client file request failed", ct).ConfigureAwait(false);
-        return ClientFile.FromJson(ParseJsonObject(text, "Client file"));
+        var body = new JsonObject { ["client_file"] = new JsonObject { ["status"] = status } };
+        return ClientFile.FromJson((await SendJsonAsync(HttpMethod.Patch, url, body, "Client file", ct).ConfigureAwait(false)).Body);
     }
 }
 
@@ -174,14 +171,8 @@ public sealed class OptimizationFeedbackLinkService : BaseService
         return true;
     }
 
-    private async Task<JsonNode> PostLinksAsync(string url, JsonObject payload, CancellationToken ct)
-    {
-        var request = NewRequest(HttpMethod.Post, url);
-        request.Headers.TryAddWithoutValidation("Accept", "application/json");
-        request.Content = JsonBody(payload);
-        var text = await FetchOrThrowAsync(request, "Feedback link request failed", ct).ConfigureAwait(false);
-        return ParseJsonObject(text, "Feedback link");
-    }
+    private async Task<JsonNode> PostLinksAsync(string url, JsonObject payload, CancellationToken ct) =>
+        (await SendJsonAsync(HttpMethod.Post, url, payload, "Feedback link", ct).ConfigureAwait(false)).Body;
 
     /// <summary>Links one feedback to an optimization (private API key), with no note. Null on a dry run.</summary>
     public Task<OptimizationFeedbackLink?> LinkFeedbackAsync(string optimizationId, string feedbackId, CancellationToken ct = default) =>
@@ -305,5 +296,238 @@ public sealed class McpService : BaseService
         var result = obj["result"];
         if (result is JsonObject r && Json.AsString(r["error"]) is { Length: > 0 } toolError) throw new CoolhandException(Mask(toolError));
         return result?.DeepClone();
+    }
+}
+
+/// <summary>
+/// The experiment service: Squishling's registrations, exposures and endings, batched into
+/// <c>POST /api/v2/experiment_events</c> with the key the SDK holds (the ingest key is enough). Reach it as
+/// <c>Coolhand.Experiments</c>.
+/// </summary>
+/// <remarks>
+/// Each method serializes the event and queues it on the caller's thread, then returns; a background task
+/// sends the queue one request at a time, up to 500 events per request, of which at most 50 registrations
+/// and endings (the rest wait for the next request), under the 10MB body limit. A network error, 429 or
+/// 5xx is retried once after a second (the server dedupes, so a resent batch is safe). A batch dropped
+/// after that is logged as an error whatever <c>Silent</c> says; a full queue (10,000 events) and every
+/// rejected event are warnings. Nothing is ever thrown. <c>Coolhand.FlushAsync</c> (or disposing the
+/// client) waits for the queue, as it does for captured logs.
+/// </remarks>
+public sealed class ExperimentEventService : BaseService
+{
+    internal const int MaxEventsPerBatch = 500;
+    internal const int MaxRegistrationsAndEndingsPerBatch = 50;
+    internal const int MaxQueuedEvents = 10_000;
+    // The server refuses an ingest-key body over 10MB with a 413; stay a little under it.
+    internal const int MaxBatchBytes = 10 * 1024 * 1024 - 1024;
+    private const string Envelope = "{\"events\":[]}";
+
+    // Capped: a registration or ending, which count toward the per-request cap. Label: names the event in a
+    // rejection warning, since the server reports only its index in the request.
+    private sealed record QueuedEvent(string Json, int Bytes, bool Capped, string Label);
+
+    private readonly object _lock = new();
+    private List<QueuedEvent> _queue = new();
+    private Task _drain = Task.CompletedTask;
+    private bool _draining;
+    private bool _warnedFull;
+    private readonly Action<Task> _track;
+
+    /// <summary>The delay before the one retry; replaceable in tests.</summary>
+    internal TimeSpan RetryDelay { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>Creates the service.</summary>
+    public ExperimentEventService(ServiceConfig config) : this(config, null) { }
+
+    internal ExperimentEventService(ServiceConfig config, Action<Task>? track) : base(config, "/api/v2/experiment_events") =>
+        _track = track ?? (_ => { });
+
+    /// <summary>Queues an <c>experiment.registered</c> event, sent as given. Never throws.</summary>
+    public void Register(JsonObject experimentEvent) => Enqueue("experiment.registered", experimentEvent);
+
+    /// <summary>Queues an <c>experiment.exposure</c> event, sent as given. Never throws.</summary>
+    public void Expose(JsonObject experimentEvent) => Enqueue("experiment.exposure", experimentEvent);
+
+    /// <summary>Queues an <c>experiment.ended</c> event, sent as given. Never throws.</summary>
+    public void Ended(JsonObject experimentEvent) => Enqueue("experiment.ended", experimentEvent);
+
+    /// <summary>
+    /// Waits until every queued event, including ones queued while it waits, has been sent (or dropped),
+    /// up to <paramref name="timeout"/>. Never throws.
+    /// </summary>
+    /// <returns>True if nothing was left pending.</returns>
+    public async Task<bool> FlushAsync(TimeSpan timeout)
+    {
+        var deadline = Task.Delay(timeout < TimeSpan.Zero ? TimeSpan.Zero : timeout.TotalMilliseconds >= int.MaxValue ? Timeout.InfiniteTimeSpan : timeout);
+        while (true)
+        {
+            Task drain;
+            lock (_lock)
+            {
+                if (!_draining) return true;
+                drain = _drain;
+            }
+            if (await Task.WhenAny(drain, deadline).ConfigureAwait(false) == deadline) return false;
+        }
+    }
+
+    private void Enqueue(string type, JsonObject? experimentEvent)
+    {
+        try
+        {
+            var actual = experimentEvent?["type"];
+            if (Json.AsString(actual) != type)
+            {
+                Warn("dropped an experiment event: expected type \"" + type + "\", got " + (actual is null ? "none" : Json.Stringify(actual)));
+                return;
+            }
+            // Serialized now, so a later change to the caller's object isn't sent and one unserializable
+            // event can't sink the batch it would have joined.
+            var json = Json.Stringify(experimentEvent);
+            var bytes = Encoding.UTF8.GetByteCount(json);
+            if (bytes + Envelope.Length > MaxBatchBytes)
+            {
+                Warn("dropped a " + type + " event: it is larger than the 10MB request limit");
+                return;
+            }
+            var queued = new QueuedEvent(json, bytes, type != "experiment.exposure", Label(type, experimentEvent!));
+            Task? started = null;
+            var full = false;
+            lock (_lock)
+            {
+                if (_queue.Count >= MaxQueuedEvents)
+                {
+                    full = !_warnedFull;
+                    _warnedFull = true;
+                }
+                else
+                {
+                    _queue.Add(queued);
+                    if (!_draining)
+                    {
+                        _draining = true;
+                        started = _drain = Task.Run(DrainAsync);
+                    }
+                }
+            }
+            if (full) Warn("experiment event queue is full (" + MaxQueuedEvents + "); dropping new events until it drains");
+            if (started is not null) _track(started);
+        }
+        catch (Exception e)
+        {
+            Warn("dropped a " + type + " event: " + DescribeError(e));
+        }
+    }
+
+    private static string Label(string type, JsonObject e)
+    {
+        var id = type == "experiment.exposure" ? "call_id " + (Json.Text(e, "call_id") ?? "none") : "fingerprint " + (Json.Text(e, "fingerprint") ?? "none");
+        return type + " for \"" + (Json.Text(e, "experiment_key") ?? "none") + "\" (" + id + ")";
+    }
+
+    private async Task DrainAsync()
+    {
+        while (true)
+        {
+            List<QueuedEvent> batch;
+            lock (_lock)
+            {
+                if (_queue.Count == 0)
+                {
+                    _draining = false;
+                    return;
+                }
+                batch = TakeBatch();
+            }
+            try
+            {
+                await SendAsync(batch).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                Log.Error("❌ Dropped " + batch.Count + " experiment event(s): " + DescribeError(e));
+            }
+        }
+    }
+
+    // In queue order, holding registrations and endings past the cap at the front for the next request.
+    private List<QueuedEvent> TakeBatch()
+    {
+        var batch = new List<QueuedEvent>();
+        var held = new List<QueuedEvent>();
+        var bytes = Envelope.Length;
+        var capped = 0;
+        var i = 0;
+        for (; i < _queue.Count && batch.Count < MaxEventsPerBatch; i++)
+        {
+            var e = _queue[i];
+            if (e.Capped && capped >= MaxRegistrationsAndEndingsPerBatch)
+            {
+                held.Add(e);
+                continue;
+            }
+            var next = e.Bytes + (batch.Count > 0 ? 1 : 0);
+            if (batch.Count > 0 && bytes + next > MaxBatchBytes) break;
+            bytes += next;
+            if (e.Capped) capped++;
+            batch.Add(e);
+        }
+        held.AddRange(_queue.Skip(i));
+        _queue = held;
+        if (_queue.Count == 0) _warnedFull = false;
+        return batch;
+    }
+
+    private static bool IsRetryable(Exception e) => e is not CoolhandHttpException http || http.StatusCode == 429 || http.StatusCode >= 500;
+
+    private async Task SendAsync(List<QueuedEvent> batch)
+    {
+        if (DryRun)
+        {
+            Log.Info("🚫 DRY RUN: Skipping " + batch.Count + " experiment event(s)");
+            return;
+        }
+        var body = "{\"events\":[" + string.Join(",", batch.Select(e => e.Json)) + "]}";
+        RawResponse response;
+        try
+        {
+            try
+            {
+                response = await PostAsync(body).ConfigureAwait(false);
+            }
+            catch (Exception e) when (IsRetryable(e))
+            {
+                await Task.Delay(RetryDelay).ConfigureAwait(false);
+                response = await PostAsync(body).ConfigureAwait(false);
+            }
+        }
+        catch (Exception e)
+        {
+            // Like a failed log submission, reported whatever Silent says.
+            Log.Error("❌ Dropped " + batch.Count + " experiment event(s): " + DescribeError(e));
+            return;
+        }
+        try
+        {
+            ReportRejected(response.Text, batch);
+        }
+        catch (Exception e)
+        {
+            Warn("sent " + batch.Count + " experiment event(s) but could not read the results: " + DescribeError(e));
+        }
+    }
+
+    private Task<RawResponse> PostAsync(string body) => SendJsonTextAsync(HttpMethod.Post, ApiEndpoint, body, "Experiment events", CancellationToken.None);
+
+    private void ReportRejected(string text, List<QueuedEvent> batch)
+    {
+        var results = ParseJsonObject(text, "Experiment events") is JsonObject obj && obj["results"] is JsonArray array ? array : new JsonArray();
+        foreach (var result in results)
+        {
+            if (result is not JsonObject r || Json.AsString(r["status"]) != "rejected") continue;
+            var index = r["index"] is JsonValue v && v.TryGetValue<int>(out var n) ? n : -1;
+            var label = index >= 0 && index < batch.Count ? batch[index].Label : "experiment event " + Json.Text(r, "index");
+            Warn(label + " was rejected: " + Json.Stringify(r["errors"]));
+        }
     }
 }

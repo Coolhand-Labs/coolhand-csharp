@@ -10,8 +10,8 @@ namespace CoolhandLabs;
 
 /// <summary>
 /// The Coolhand client: logs LLM calls captured by <see cref="CoolhandHandler"/>, submits feedback and
-/// manual logs, declares workloads with <see cref="WithContext{T}(DeclaredContext, Func{T})"/>, and reads
-/// logs, feedback, templates, workloads and more back.
+/// manual logs, declares workloads with <see cref="WithContext{T}(DeclaredContext, Func{T})"/>, reports and
+/// reads experiments, and reads logs, feedback, templates, workloads and more back.
 /// </summary>
 /// <example>
 /// <code>
@@ -57,6 +57,8 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
         HelpCenterDocsService = new HelpCenterDocsService(config);
         OptimizationFeedbackLinkService = new OptimizationFeedbackLinkService(config);
         McpService = new McpService(config);
+        ExperimentService = new ExperimentService(config);
+        Experiments = new ExperimentEventService(config, Track);
         UrlFilters.WarnOnGlobLikePatterns(options.ExcludeApiPatterns);
         var exclude = options.ExcludeApiPatterns ?? CoolhandOptions.DefaultExcludeApiPatterns;
         Monitor = new RequestMonitor(PatternMatchingService, exclude, LoggingService.ApiEndpoint, _silent, options.CaptureIdleTimeout,
@@ -74,11 +76,16 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
 
     private Task<T> Track<T>(Task<T> task)
     {
-        if (task.IsCompleted) return task;
+        Track((Task)task);
+        return task;
+    }
+
+    private void Track(Task task)
+    {
+        if (task.IsCompleted) return;
         _pending.TryAdd(task, 0);
         task.ContinueWith(t => _pending.TryRemove(t, out _), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
-        return task;
     }
 
     // ------------------------------------------------------------------ declared context
@@ -379,6 +386,40 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
     /// <summary>The help center sections.</summary>
     public Task<IReadOnlyList<JsonNode>> ListHelpCategoriesAsync(CancellationToken ct = default) => HelpCenterDocsService.ListHelpCategoriesAsync(ct);
 
+    // ------------------------------------------------------------------ experiments
+
+    /// <summary>Lists the client's experiments (A/B tests), newest first (private API key).</summary>
+    public Task<Page<Experiment>> ListExperimentsAsync(ListExperimentsParams? parameters = null, CancellationToken ct = default) =>
+        ExperimentService.ListExperimentsAsync(parameters, ct);
+
+    /// <summary>One experiment by hashid, with its last evaluation (private API key).</summary>
+    public Task<Experiment> GetExperimentAsync(string id, CancellationToken ct = default) => ExperimentService.GetExperimentAsync(id, ct);
+
+    /// <summary>One experiment by the key it was registered with (private API key); with the ingest key use <see cref="ExperimentStatusAsync"/>.</summary>
+    public Task<Experiment> GetExperimentByKeyAsync(string key, CancellationToken ct = default) => ExperimentService.GetExperimentByKeyAsync(key, ct);
+
+    /// <summary>Registers an A/B test: 2-10 arms, exactly one champion (private API key); null on a dry run.</summary>
+    public Task<Experiment?> RegisterExperimentAsync(RegisterExperimentParams parameters, CancellationToken ct = default) =>
+        ExperimentService.RegisterExperimentAsync(parameters, ct);
+
+    /// <summary>Changes an experiment, or ends it with status <c>concluded</c> or <c>cancelled</c> (private API key); null on a dry run.</summary>
+    public Task<Experiment?> UpdateExperimentAsync(string id, UpdateExperimentParams parameters, CancellationToken ct = default) =>
+        ExperimentService.UpdateExperimentAsync(id, parameters, ct);
+
+    /// <summary>
+    /// Whether an experiment, and each of its fingerprints, should still run; works with the ingest key and is
+    /// cached per key for 60 seconds. Null for an unknown key, any error or a timeout; never throws.
+    /// </summary>
+    public Task<ExperimentStatusInfo?> ExperimentStatusAsync(string key, CancellationToken ct = default) =>
+        ExperimentService.ExperimentStatusAsync(key, ct);
+
+    /// <summary>
+    /// The experiment service: <c>Register</c>, <c>Expose</c> and <c>Ended</c> queue Squishling's experiment
+    /// events and return at once; they are sent in batches with this client's key and never throw.
+    /// <see cref="FlushAsync"/> waits for them.
+    /// </summary>
+    public ExperimentEventService Experiments { get; }
+
     // ------------------------------------------------------------------ monitoring
 
     /// <summary>Headers as they would be logged (credentials redacted).</summary>
@@ -396,8 +437,8 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    /// Waits until every captured call whose body has ended, and every submission started so far, has
-    /// been handed to the Coolhand API (or failed), up to <paramref name="timeout"/>.
+    /// Waits until every captured call whose body has ended, every submission started so far and every
+    /// queued experiment event has been handed to the Coolhand API (or failed), up to <paramref name="timeout"/>.
     /// </summary>
     /// <returns>True if nothing was left pending.</returns>
     public async Task<bool> FlushAsync(TimeSpan timeout)
@@ -441,4 +482,6 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
     public OptimizationFeedbackLinkService OptimizationFeedbackLinkService { get; }
     /// <summary>Coolhand's MCP endpoint.</summary>
     public McpService McpService { get; }
+    /// <summary>Experiments: list, show, register, update and status. The experiment service is <see cref="Experiments"/>.</summary>
+    public ExperimentService ExperimentService { get; }
 }
