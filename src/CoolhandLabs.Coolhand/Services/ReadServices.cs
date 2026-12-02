@@ -224,8 +224,6 @@ public sealed class ExperimentService : BaseService
     private const long StatusCacheTtlMs = 60_000;
     // Short, so a blip, or an experiment this process has just reported, isn't unknown for a minute.
     private const long FailedStatusCacheTtlMs = 5_000;
-    // Callers wait on the status before an assignment, so a hung API must cost them seconds, not 30.
-    private static readonly TimeSpan StatusTimeout = TimeSpan.FromSeconds(5);
 
     private sealed class StatusEntry
     {
@@ -238,6 +236,10 @@ public sealed class ExperimentService : BaseService
 
     /// <summary>Milliseconds on a monotonic clock; replaceable in tests.</summary>
     internal Func<long> NowMs { get; set; } = () => Environment.TickCount64;
+
+    /// <summary>How long a status read waits (or the request timeout, if lower); replaceable in tests.</summary>
+    // Callers wait on the status before an assignment, so a hung API must cost them seconds, not 30.
+    internal TimeSpan StatusTimeout { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>Creates the service.</summary>
     public ExperimentService(ServiceConfig config) : base(config, "/api/v2/experiments") { }
@@ -360,7 +362,7 @@ public sealed class ExperimentService : BaseService
                 }
                 var entry = new StatusEntry { ExpiresAt = now + StatusCacheTtlMs };
                 _statusCache[cacheKey] = entry;
-                entry.Status = FetchStatusAsync(key, entry);
+                entry.Status = RunDetached(() => FetchStatusAsync(key, entry));
                 status = entry.Status;
             }
         }

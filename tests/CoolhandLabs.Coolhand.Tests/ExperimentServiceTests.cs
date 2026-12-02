@@ -28,6 +28,8 @@ public class ExperimentServiceTests
         "{\"key\":\"TicketTriage#call/haiku\",\"status\":\"running\",\"started_at\":\"2026-12-01T00:00:00Z\",\"evaluate_at\":\"2026-12-21T00:00:00Z\","
         + "\"ended_at\":null,\"revisions\":" + Revisions + "}";
 
+    private static readonly AsyncLocal<string?> Ambient = new();
+
     private static ServiceConfig Config(HttpMessageHandler api, bool dryRun = false, bool silent = true, TimeSpan? timeout = null) =>
         new() { ApiKey = "ch_key", BaseUrl = "https://coolhand.test", HttpMessageHandler = api, DryRun = dryRun, Silent = silent, RequestTimeout = timeout };
 
@@ -174,6 +176,29 @@ public class ExperimentServiceTests
     }
 
     [Fact]
+    public void RegisterAndUpdateRejectMissingParametersOrANullArmBeforeSending()
+    {
+        var api = new FakeHandler();
+        var service = new ExperimentService(Config(api));
+        var arms = new[] { new RegisterExperimentArm("a", "champion"), null! };
+        Assert.ThrowsAny<ArgumentException>(() => { _ = service.RegisterExperimentAsync(null!); });
+        Assert.Throws<ArgumentException>(() =>
+        {
+            _ = service.RegisterExperimentAsync(new RegisterExperimentParams("k", "n", DateTimeOffset.UtcNow, arms));
+        });
+        Assert.ThrowsAny<ArgumentException>(() => { _ = service.UpdateExperimentAsync("exp_1", null!); });
+        Assert.Empty(api.Requests);
+    }
+
+    [Fact]
+    public void ARevisionWithANullTrafficPercentReadsAsNull()
+    {
+        var revision = ExperimentRevision.FromJson(JsonNode.Parse(
+            "{\"fingerprint\":\"3f9a\",\"status\":\"running\",\"traffic_percent\":null,\"registered_at\":null,\"ended_at\":null}"));
+        Assert.Equal(new ExperimentRevision("3f9a", "running", null, null, null), revision);
+    }
+
+    [Fact]
     public async Task UpdatePatchesOnlyTheGivenFields()
     {
         var api = Answer(200, Detail);
@@ -203,6 +228,10 @@ public class ExperimentServiceTests
     }
 
     // ------------------------------------------------------------------ ExperimentStatusAsync
+
+    [Fact]
+    public void StatusWaitsFiveSecondsByDefault() =>
+        Assert.Equal(TimeSpan.FromSeconds(5), new ExperimentService(Config(new FakeHandler())).StatusTimeout);
 
     [Fact]
     public async Task StatusReadsTheIngestKeyBody()
@@ -277,12 +306,12 @@ public class ExperimentServiceTests
     }
 
     [Fact]
-    public async Task StatusGivesUpAfterFiveSeconds()
+    public async Task StatusGivesUpAtTheStatusTimeout()
     {
+        var service = new ExperimentService(Config(new HangingHandler())) { StatusTimeout = TimeSpan.FromMilliseconds(200) };
         var started = DateTime.UtcNow;
-        Assert.Null(await new ExperimentService(Config(new HangingHandler())).ExperimentStatusAsync("k"));
-        var elapsed = DateTime.UtcNow - started;
-        Assert.InRange(elapsed, TimeSpan.FromSeconds(4.5), TimeSpan.FromSeconds(15));
+        Assert.Null(await service.ExperimentStatusAsync("k"));
+        Assert.InRange(DateTime.UtcNow - started, TimeSpan.FromMilliseconds(150), TimeSpan.FromSeconds(4));
     }
 
     [Fact]
@@ -338,17 +367,47 @@ public class ExperimentServiceTests
     }
 
     [Fact]
+    public async Task TheStatusFetchDoesNotCarryTheFirstCallersExecutionContext()
+    {
+        string? seen = "unset";
+        var api = new FakeHandler
+        {
+            Responder = (_, _) =>
+            {
+                seen = Ambient.Value;
+                return FakeHandler.Json(200, IngestStatus);
+            },
+        };
+        var service = new ExperimentService(Config(api));
+        Ambient.Value = "caller";
+        try
+        {
+            Assert.Equal("running", (await service.ExperimentStatusAsync("k"))!.Status);
+        }
+        finally
+        {
+            Ambient.Value = null;
+        }
+        Assert.Null(seen);
+    }
+
+    [Fact]
     public async Task TheFacadeExposesTheExperimentMethods()
     {
         await using var fake = new FakeCoolhand();
-        fake.Api.Responder = (request, _) => FakeHandler.Json(200, request.RequestUri!.AbsolutePath.EndsWith("/api/v2/experiments", StringComparison.Ordinal)
-            ? "[" + Summary + "]"
-            : Detail);
+        fake.Api.Responder = (request, _) => FakeHandler.Json(200, request.Method == HttpMethod.Get
+            && request.RequestUri!.AbsolutePath.EndsWith("/api/v2/experiments", StringComparison.Ordinal)
+                ? "[" + Summary + "]"
+                : Detail);
         Assert.Single((await fake.Client.ListExperimentsAsync()).Items);
         Assert.Equal("exp_1", (await fake.Client.GetExperimentAsync("exp_1")).Id);
         Assert.Equal("exp_1", (await fake.Client.GetExperimentByKeyAsync("checkout-copy")).Id);
         Assert.Equal("running", (await fake.Client.ExperimentStatusAsync("checkout-copy"))!.Status);
         Assert.Equal("exp_1", (await fake.Client.UpdateExperimentAsync("exp_1", new UpdateExperimentParams { Name = "n" }))!.Id);
+        Assert.Equal("exp_1", (await fake.Client.RegisterExperimentAsync(new RegisterExperimentParams(
+            "checkout-copy", "Shorter copy", new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero),
+            new[] { new RegisterExperimentArm("a", "champion"), new RegisterExperimentArm("b", "challenger") })))!.Id);
+        Assert.Equal(HttpMethod.Post, fake.Api.Requests.Last().Method);
         Assert.All(fake.Api.Requests, r => Assert.Equal("ch_test_key", r.Header("X-API-Key")));
     }
 

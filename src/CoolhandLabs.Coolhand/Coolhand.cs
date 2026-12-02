@@ -58,7 +58,7 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
         OptimizationFeedbackLinkService = new OptimizationFeedbackLinkService(config);
         McpService = new McpService(config);
         ExperimentService = new ExperimentService(config);
-        Experiments = new ExperimentEventService(config, Track);
+        Experiments = new ExperimentEventService(config);
         UrlFilters.WarnOnGlobLikePatterns(options.ExcludeApiPatterns);
         var exclude = options.ExcludeApiPatterns ?? CoolhandOptions.DefaultExcludeApiPatterns;
         Monitor = new RequestMonitor(PatternMatchingService, exclude, LoggingService.ApiEndpoint, _silent, options.CaptureIdleTimeout,
@@ -76,16 +76,11 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
 
     private Task<T> Track<T>(Task<T> task)
     {
-        Track((Task)task);
-        return task;
-    }
-
-    private void Track(Task task)
-    {
-        if (task.IsCompleted) return;
+        if (task.IsCompleted) return task;
         _pending.TryAdd(task, 0);
         task.ContinueWith(t => _pending.TryRemove(t, out _), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
+        return task;
     }
 
     // ------------------------------------------------------------------ declared context
@@ -408,15 +403,16 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Whether an experiment, and each of its fingerprints, should still run; works with the ingest key and is
-    /// cached per key for 60 seconds. Null for an unknown key, any error or a timeout; never throws.
+    /// cached per key for 60 seconds. Null for an unknown key, any error or a timeout. Never throws, except
+    /// <see cref="OperationCanceledException"/> when <paramref name="ct"/> is cancelled (the shared request goes on).
     /// </summary>
     public Task<ExperimentStatusInfo?> ExperimentStatusAsync(string key, CancellationToken ct = default) =>
         ExperimentService.ExperimentStatusAsync(key, ct);
 
     /// <summary>
-    /// The experiment service: <c>Register</c>, <c>Expose</c> and <c>Ended</c> queue Squishling's experiment
-    /// events and return at once; they are sent in batches with this client's key and never throw.
-    /// <see cref="FlushAsync"/> waits for them.
+    /// The experiment event reporter, not the experiments API (that is <see cref="ExperimentService"/>):
+    /// <c>Register</c>, <c>Expose</c> and <c>Ended</c> queue Squishling's experiment events and return at once;
+    /// they are sent in batches with this client's key and never throw. <see cref="FlushAsync"/> waits for them.
     /// </summary>
     public ExperimentEventService Experiments { get; }
 
@@ -440,13 +436,25 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
     /// Waits until every captured call whose body has ended, every submission started so far and every
     /// queued experiment event has been handed to the Coolhand API (or failed), up to <paramref name="timeout"/>.
     /// </summary>
-    /// <returns>True if nothing was left pending.</returns>
+    /// <param name="timeout">
+    /// How long to wait. A negative value, including <see cref="Timeout.InfiniteTimeSpan"/>, is treated as zero:
+    /// it checks once and returns. To wait for experiment events alone with no deadline, use
+    /// <see cref="ExperimentEventService.FlushAsync"/> with <see cref="Timeout.InfiniteTimeSpan"/> and a cancellation token.
+    /// </param>
+    /// <returns>
+    /// True if nothing was left pending. False at once when a failed drain left experiment events queued
+    /// (they are sent once the next event is queued).
+    /// </returns>
     public async Task<bool> FlushAsync(TimeSpan timeout)
     {
         var stopwatch = Stopwatch.StartNew();
         while (true)
         {
-            if (Monitor.PendingFinalizations == 0 && _pending.IsEmpty) return true;
+            if (Monitor.PendingFinalizations == 0 && _pending.IsEmpty)
+            {
+                if (Experiments.IsIdle) return true;
+                if (Experiments.IsStranded) return false;
+            }
             if (stopwatch.Elapsed >= timeout) return false;
             await Task.Delay(5).ConfigureAwait(false);
         }
@@ -482,6 +490,6 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
     public OptimizationFeedbackLinkService OptimizationFeedbackLinkService { get; }
     /// <summary>Coolhand's MCP endpoint.</summary>
     public McpService McpService { get; }
-    /// <summary>Experiments: list, show, register, update and status. The experiment service is <see cref="Experiments"/>.</summary>
+    /// <summary>The experiments API: list, show, register, update and status. To report Squishling events, use <see cref="Experiments"/>.</summary>
     public ExperimentService ExperimentService { get; }
 }

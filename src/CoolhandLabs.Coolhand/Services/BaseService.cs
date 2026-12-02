@@ -525,6 +525,24 @@ public abstract class BaseService
         return ApiEndpoint + "/" + JsText.EncodeUriComponent(id);
     }
 
+    // ------------------------------------------------------------------ background work
+
+    /// <summary>
+    /// Starts <paramref name="work"/> on the thread pool without the caller's <see cref="ExecutionContext"/>, for
+    /// work shared with later callers or outliving this one, which would otherwise carry the first caller's
+    /// Activity and AsyncLocals (traces, declared context) into every request it sends.
+    /// </summary>
+    internal static Task RunDetached(Func<Task> work) => WithoutFlow(() => Task.Run(work));
+
+    /// <inheritdoc cref="RunDetached(Func{Task})"/>
+    internal static Task<T> RunDetached<T>(Func<Task<T>> work) => WithoutFlow(() => Task.Run(work));
+
+    private static TResult WithoutFlow<TResult>(Func<TResult> start)
+    {
+        if (ExecutionContext.IsFlowSuppressed()) return start();
+        using (ExecutionContext.SuppressFlow()) return start();
+    }
+
     // ------------------------------------------------------------------ pagination
 
     private static long ParseHeaderInt(string? value, long fallback)

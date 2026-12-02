@@ -300,7 +300,7 @@ public sealed class McpService : BaseService
 }
 
 /// <summary>
-/// The experiment service: Squishling's registrations, exposures and endings, batched into
+/// The experiment event reporter: Squishling's registrations, exposures and endings, batched into
 /// <c>POST /api/v2/experiment_events</c> with the key the SDK holds (the ingest key is enough). Reach it as
 /// <c>Coolhand.Experiments</c>.
 /// </summary>
@@ -317,30 +317,31 @@ public sealed class ExperimentEventService : BaseService
 {
     internal const int MaxEventsPerBatch = 500;
     internal const int MaxRegistrationsAndEndingsPerBatch = 50;
-    internal const int MaxQueuedEvents = 10_000;
+    internal const int DefaultMaxQueuedEvents = 10_000;
     // The server refuses an ingest-key body over 10MB with a 413; stay a little under it.
-    internal const int MaxBatchBytes = 10 * 1024 * 1024 - 1024;
+    internal const int DefaultMaxBatchBytes = 10 * 1024 * 1024 - 1024;
     private const string Envelope = "{\"events\":[]}";
 
-    // Capped: a registration or ending, which count toward the per-request cap. Label: names the event in a
-    // rejection warning, since the server reports only its index in the request.
-    private sealed record QueuedEvent(string Json, int Bytes, bool Capped, string Label);
+    // Label names the event in a rejection warning, since the server reports only its index in the request.
+    private sealed record QueuedEvent(string Json, int Bytes, bool IsRegistrationOrEnding, string Label);
 
     private readonly object _lock = new();
     private List<QueuedEvent> _queue = new();
     private Task _drain = Task.CompletedTask;
     private bool _draining;
     private bool _warnedFull;
-    private readonly Action<Task> _track;
 
     /// <summary>The delay before the one retry; replaceable in tests.</summary>
     internal TimeSpan RetryDelay { get; set; } = TimeSpan.FromSeconds(1);
 
-    /// <summary>Creates the service.</summary>
-    public ExperimentEventService(ServiceConfig config) : this(config, null) { }
+    /// <summary>The most events the queue holds; replaceable in tests.</summary>
+    internal int MaxQueuedEvents { get; set; } = DefaultMaxQueuedEvents;
 
-    internal ExperimentEventService(ServiceConfig config, Action<Task>? track) : base(config, "/api/v2/experiment_events") =>
-        _track = track ?? (_ => { });
+    /// <summary>The largest request body; replaceable in tests.</summary>
+    internal int MaxBatchBytes { get; set; } = DefaultMaxBatchBytes;
+
+    /// <summary>Creates the service.</summary>
+    public ExperimentEventService(ServiceConfig config) : base(config, "/api/v2/experiment_events") { }
 
     /// <summary>Queues an <c>experiment.registered</c> event, sent as given. Never throws.</summary>
     public void Register(JsonObject experimentEvent) => Enqueue("experiment.registered", experimentEvent);
@@ -353,21 +354,67 @@ public sealed class ExperimentEventService : BaseService
 
     /// <summary>
     /// Waits until every queued event, including ones queued while it waits, has been sent (or dropped),
-    /// up to <paramref name="timeout"/>. Never throws.
+    /// up to <paramref name="timeout"/>. Never throws, except <see cref="OperationCanceledException"/> when
+    /// <paramref name="ct"/> is cancelled (the queue goes on draining).
     /// </summary>
-    /// <returns>True if nothing was left pending.</returns>
-    public async Task<bool> FlushAsync(TimeSpan timeout)
+    /// <param name="timeout">
+    /// How long to wait. <see cref="Timeout.InfiniteTimeSpan"/> sets no deadline (it waits until the queue drains
+    /// or <paramref name="ct"/> is cancelled); any other negative value is treated as zero.
+    /// </param>
+    /// <param name="ct">Stops the wait early.</param>
+    /// <returns>
+    /// True if nothing was left pending. False at once when a failed drain left events queued
+    /// (they are sent once the next event is queued).
+    /// </returns>
+    public async Task<bool> FlushAsync(TimeSpan timeout, CancellationToken ct = default)
     {
-        var deadline = Task.Delay(timeout < TimeSpan.Zero ? TimeSpan.Zero : timeout.TotalMilliseconds >= int.MaxValue ? Timeout.InfiniteTimeSpan : timeout);
+        ct.ThrowIfCancellationRequested();
+        using var expiry = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (timeout != Timeout.InfiniteTimeSpan)
+        {
+            if (timeout < TimeSpan.Zero) timeout = TimeSpan.Zero;
+            if (timeout.TotalMilliseconds < int.MaxValue) expiry.CancelAfter(timeout);
+        }
+        var expired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = expiry.Token.Register(() => expired.TrySetResult());
         while (true)
         {
             Task drain;
             lock (_lock)
             {
-                if (!_draining) return true;
+                if (!_draining) return _queue.Count == 0;
+                if (_drain.IsCompleted) return false;
                 drain = _drain;
             }
-            if (await Task.WhenAny(drain, deadline).ConfigureAwait(false) == deadline) return false;
+            if (await Task.WhenAny(drain, expired.Task).ConfigureAwait(false) != drain)
+            {
+                ct.ThrowIfCancellationRequested();
+                return false;
+            }
+        }
+    }
+
+    /// <summary>True when nothing is queued and no drain is running.</summary>
+    internal bool IsIdle
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return !_draining && _queue.Count == 0;
+            }
+        }
+    }
+
+    /// <summary>True when a failed drain left events queued; they wait for the next event to restart it.</summary>
+    internal bool IsStranded
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return !_draining && _queue.Count > 0;
+            }
         }
     }
 
@@ -375,48 +422,56 @@ public sealed class ExperimentEventService : BaseService
     {
         try
         {
-            var actual = experimentEvent?["type"];
-            if (Json.AsString(actual) != type)
-            {
-                Warn("dropped an experiment event: expected type \"" + type + "\", got " + (actual is null ? "none" : Json.Stringify(actual)));
-                return;
-            }
-            // Serialized now, so a later change to the caller's object isn't sent and one unserializable
-            // event can't sink the batch it would have joined.
-            var json = Json.Stringify(experimentEvent);
-            var bytes = Encoding.UTF8.GetByteCount(json);
-            if (bytes + Envelope.Length > MaxBatchBytes)
-            {
-                Warn("dropped a " + type + " event: it is larger than the 10MB request limit");
-                return;
-            }
-            var queued = new QueuedEvent(json, bytes, type != "experiment.exposure", Label(type, experimentEvent!));
-            Task? started = null;
-            var full = false;
-            lock (_lock)
-            {
-                if (_queue.Count >= MaxQueuedEvents)
-                {
-                    full = !_warnedFull;
-                    _warnedFull = true;
-                }
-                else
-                {
-                    _queue.Add(queued);
-                    if (!_draining)
-                    {
-                        _draining = true;
-                        started = _drain = Task.Run(DrainAsync);
-                    }
-                }
-            }
-            if (full) Warn("experiment event queue is full (" + MaxQueuedEvents + "); dropping new events until it drains");
-            if (started is not null) _track(started);
+            var warnFull = false;
+            TryEnqueue(type, experimentEvent, ref warnFull);
+            if (warnFull) Warn("experiment event queue is full (" + MaxQueuedEvents + "); dropping new events until it drains");
         }
         catch (Exception e)
         {
-            Warn("dropped a " + type + " event: " + DescribeError(e));
+            Warn("dropped an " + type + " event: " + DescribeError(e));
         }
+    }
+
+    private void TryEnqueue(string type, JsonObject? experimentEvent, ref bool warnFull)
+    {
+        var actual = experimentEvent?["type"];
+        if (Json.AsString(actual) != type)
+        {
+            Warn("dropped an experiment event: expected type \"" + type + "\", got " + (actual is null ? "none" : Json.Stringify(actual)));
+            return;
+        }
+        // Checked before serializing too, so an outage doesn't make every caller serialize an event only to drop it.
+        lock (_lock)
+        {
+            if (IsFull(ref warnFull)) return;
+        }
+        // Serialized now, so a later change to the caller's object isn't sent and one unserializable
+        // event can't sink the batch it would have joined.
+        var json = Json.Stringify(experimentEvent);
+        var bytes = Encoding.UTF8.GetByteCount(json);
+        if (bytes + Envelope.Length > MaxBatchBytes)
+        {
+            Warn("dropped an " + type + " event: it is larger than the 10MB request limit");
+            return;
+        }
+        var queued = new QueuedEvent(json, bytes, type != "experiment.exposure", Label(type, experimentEvent!));
+        lock (_lock)
+        {
+            if (IsFull(ref warnFull)) return;
+            _queue.Add(queued);
+            if (_draining) return;
+            _draining = true;
+            _drain = RunDetached(DrainAsync);
+        }
+    }
+
+    // Under _lock. Sets warnFull only the first time the queue is found full until it drains.
+    private bool IsFull(ref bool warnFull)
+    {
+        if (_queue.Count < MaxQueuedEvents) return false;
+        warnFull = !_warnedFull;
+        _warnedFull = true;
+        return true;
     }
 
     private static string Label(string type, JsonObject e)
@@ -425,7 +480,28 @@ public sealed class ExperimentEventService : BaseService
         return type + " for \"" + (Json.Text(e, "experiment_key") ?? "none") + "\" (" + id + ")";
     }
 
+    /// <summary>Runs under the queue lock before each batch is taken; a test seam for a failure escaping the drain.</summary>
+    internal Action? BeforeTakeBatch { get; set; }
+
     private async Task DrainAsync()
+    {
+        try
+        {
+            await DrainQueueAsync().ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            // Otherwise the queue would stay marked as draining: no later event would start a drain, and every
+            // flush would wait out its timeout. What is left is sent once the next event is queued.
+            lock (_lock)
+            {
+                _draining = false;
+            }
+            Log.Error("❌ Experiment event sending stopped: " + DescribeError(e));
+        }
+    }
+
+    private async Task DrainQueueAsync()
     {
         while (true)
         {
@@ -437,16 +513,10 @@ public sealed class ExperimentEventService : BaseService
                     _draining = false;
                     return;
                 }
+                BeforeTakeBatch?.Invoke();
                 batch = TakeBatch();
             }
-            try
-            {
-                await SendAsync(batch).ConfigureAwait(false);
-            }
-            catch (Exception e)
-            {
-                Log.Error("❌ Dropped " + batch.Count + " experiment event(s): " + DescribeError(e));
-            }
+            await SendAsync(batch).ConfigureAwait(false);
         }
     }
 
@@ -461,7 +531,7 @@ public sealed class ExperimentEventService : BaseService
         for (; i < _queue.Count && batch.Count < MaxEventsPerBatch; i++)
         {
             var e = _queue[i];
-            if (e.Capped && capped >= MaxRegistrationsAndEndingsPerBatch)
+            if (e.IsRegistrationOrEnding && capped >= MaxRegistrationsAndEndingsPerBatch)
             {
                 held.Add(e);
                 continue;
@@ -469,7 +539,7 @@ public sealed class ExperimentEventService : BaseService
             var next = e.Bytes + (batch.Count > 0 ? 1 : 0);
             if (batch.Count > 0 && bytes + next > MaxBatchBytes) break;
             bytes += next;
-            if (e.Capped) capped++;
+            if (e.IsRegistrationOrEnding) capped++;
             batch.Add(e);
         }
         held.AddRange(_queue.Skip(i));
@@ -487,10 +557,10 @@ public sealed class ExperimentEventService : BaseService
             Log.Info("🚫 DRY RUN: Skipping " + batch.Count + " experiment event(s)");
             return;
         }
-        var body = "{\"events\":[" + string.Join(",", batch.Select(e => e.Json)) + "]}";
         RawResponse response;
         try
         {
+            var body = "{\"events\":[" + string.Join(",", batch.Select(e => e.Json)) + "]}";
             try
             {
                 response = await PostAsync(body).ConfigureAwait(false);

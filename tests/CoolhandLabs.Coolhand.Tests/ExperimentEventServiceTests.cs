@@ -18,6 +18,10 @@ public class ExperimentEventServiceTests
 
         public TaskCompletionSource? HoldFirst { get; init; }
 
+        public int MaxBodyBytes { get; init; } = ExperimentEventService.DefaultMaxBatchBytes;
+
+        public string? SeenAmbient { get; private set; }
+
         public Func<int, JsonArray, HttpResponseMessage> Responder { get; set; } = (_, events) => Accepted(events);
 
         public IReadOnlyList<JsonArray> Batches => _batches.ToList();
@@ -30,7 +34,8 @@ public class ExperimentEventServiceTests
         {
             Assert.Equal("/api/v2/experiment_events", request.RequestUri!.AbsolutePath);
             var body = await request.Content!.ReadAsStringAsync(cancellationToken);
-            Assert.True(Encoding.UTF8.GetByteCount(body) <= ExperimentEventService.MaxBatchBytes);
+            Assert.True(Encoding.UTF8.GetByteCount(body) <= MaxBodyBytes);
+            SeenAmbient = Ambient.Value;
             var events = (JsonArray)JsonNode.Parse(body)!["events"]!;
             _batches.Enqueue(events);
             var n = Interlocked.Increment(ref _count);
@@ -51,6 +56,8 @@ public class ExperimentEventServiceTests
             return FakeHandler.Json(202, new JsonObject { ["results"] = results }.ToJsonString());
         }
     }
+
+    private static readonly AsyncLocal<string?> Ambient = new();
 
     private static ExperimentEventService Service(HttpMessageHandler api, bool silent = true, bool dryRun = false) =>
         new(new ServiceConfig { ApiKey = "ch_key", BaseUrl = "https://coolhand.test", HttpMessageHandler = api, Silent = silent, DryRun = dryRun })
@@ -82,6 +89,14 @@ public class ExperimentEventServiceTests
     [Fact]
     public void TargetsTheExperimentEventsEndpoint() =>
         Assert.Equal("https://coolhand.test/api/v2/experiment_events", Service(new EventsApi()).ApiEndpoint);
+
+    [Fact]
+    public void ProductionLimitsAre10MBBodiesAnd10000QueuedEvents()
+    {
+        var service = Service(new EventsApi());
+        Assert.Equal(10 * 1024 * 1024 - 1024, service.MaxBatchBytes);
+        Assert.Equal(10_000, service.MaxQueuedEvents);
+    }
 
     [Fact]
     public async Task SendsEventsUnchangedAndInOrderWithoutAFlush()
@@ -150,14 +165,15 @@ public class ExperimentEventServiceTests
     }
 
     [Fact]
-    public async Task KeepsEachRequestUnderThe10MBBodyLimit()
+    public async Task KeepsEachRequestUnderTheBodyLimit()
     {
         var hold = new TaskCompletionSource();
-        var api = new EventsApi { HoldFirst = hold };
+        var api = new EventsApi { HoldFirst = hold, MaxBodyBytes = 10_000 };
         var service = Service(api);
+        service.MaxBatchBytes = 10_000;
         service.Expose(Exposure(0));
         await api.FirstArrived.WaitAsync(TimeSpan.FromSeconds(10));
-        var padding = new string('x', 3 * 1024 * 1024);
+        var padding = new string('x', 2_500);
         for (var i = 1; i <= 4; i++)
         {
             var e = Exposure(i);
@@ -175,8 +191,9 @@ public class ExperimentEventServiceTests
         using var logs = new LogCapture();
         var api = new EventsApi();
         var service = Service(api, silent: false);
+        service.MaxBatchBytes = 1_000;
         var huge = Exposure(1);
-        huge["facts"] = new JsonObject { ["error_message"] = new string('x', ExperimentEventService.MaxBatchBytes) };
+        huge["facts"] = new JsonObject { ["error_message"] = new string('x', 1_000) };
         service.Expose(huge);
         service.Expose(Exposure(2));
         await Flushed(service);
@@ -202,7 +219,7 @@ public class ExperimentEventServiceTests
         Assert.Contains("expected type \"experiment.registered\", got \"experiment.exposure\"", logs.All);
         Assert.Contains("got none", logs.All);
         Assert.Contains("got 7", logs.All);
-        Assert.Contains("dropped a experiment.exposure event", logs.All);
+        Assert.Contains("dropped an experiment.exposure event", logs.All);
     }
 
     [Fact]
@@ -212,13 +229,52 @@ public class ExperimentEventServiceTests
         var hold = new TaskCompletionSource();
         var api = new EventsApi { HoldFirst = hold };
         var service = Service(api, silent: false);
+        service.MaxQueuedEvents = 20;
         service.Expose(Exposure(0));
         await api.FirstArrived.WaitAsync(TimeSpan.FromSeconds(10));
-        for (var i = 1; i <= ExperimentEventService.MaxQueuedEvents + 5; i++) service.Expose(Exposure(i));
+        for (var i = 1; i <= 25; i++) service.Expose(Exposure(i));
+        service.Register(Registration());
         hold.SetResult();
         await Flushed(service);
-        Assert.Equal(1 + ExperimentEventService.MaxQueuedEvents, api.Batches.Sum(b => b.Count));
+        Assert.Equal(21, api.Batches.Sum(b => b.Count));
         Assert.Single(logs.Messages, m => m.Message.Contains("queue is full", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task WarnsAgainWhenTheQueueFillsUpAfterItHasDrained()
+    {
+        using var logs = new LogCapture();
+        var firstHold = new TaskCompletionSource();
+        var secondHold = new TaskCompletionSource();
+        var secondArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = new EventsApi { HoldFirst = firstHold };
+        api.Responder = (n, events) =>
+        {
+            if (n == 3)
+            {
+                secondArrived.TrySetResult();
+                secondHold.Task.Wait();
+            }
+            return EventsApi.Accepted(events);
+        };
+        var service = Service(api, silent: false);
+        service.MaxQueuedEvents = 5;
+        int FullWarnings() => logs.Messages.Count(m => m.Message.Contains("queue is full", StringComparison.Ordinal));
+
+        service.Expose(Exposure(0));
+        await api.FirstArrived.WaitAsync(TimeSpan.FromSeconds(10));
+        for (var i = 1; i <= 8; i++) service.Expose(Exposure(i));
+        Assert.Equal(1, FullWarnings());
+        firstHold.SetResult();
+        await Flushed(service);
+
+        service.Expose(Exposure(10));
+        await secondArrived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        for (var i = 11; i <= 18; i++) service.Expose(Exposure(i));
+        secondHold.SetResult();
+        await Flushed(service);
+        Assert.Equal(2, FullWarnings());
+        Assert.Equal(12, api.Batches.Sum(b => b.Count));
     }
 
     [Theory]
@@ -331,6 +387,75 @@ public class ExperimentEventServiceTests
     }
 
     [Fact]
+    public async Task AnInfiniteFlushWaitsUntilTheQueueDrains()
+    {
+        var hold = new TaskCompletionSource();
+        var api = new EventsApi { HoldFirst = hold };
+        var service = Service(api);
+        service.Expose(Exposure(1));
+        await api.FirstArrived.WaitAsync(TimeSpan.FromSeconds(10));
+        var flush = service.FlushAsync(Timeout.InfiniteTimeSpan);
+        await Task.Delay(50);
+        Assert.False(flush.IsCompleted);
+        hold.SetResult();
+        Assert.True(await flush.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Single(api.Batches);
+    }
+
+    [Fact]
+    public async Task FlushThrowsWhenCancelledAndTheQueueGoesOnDraining()
+    {
+        var hold = new TaskCompletionSource();
+        var api = new EventsApi { HoldFirst = hold };
+        var service = Service(api);
+        service.Expose(Exposure(1));
+        await api.FirstArrived.WaitAsync(TimeSpan.FromSeconds(10));
+        using var cts = new CancellationTokenSource();
+        var flush = service.FlushAsync(TimeSpan.FromSeconds(10), cts.Token);
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => flush);
+        hold.SetResult();
+        await Flushed(service);
+        Assert.Single(api.Batches);
+    }
+
+    [Fact]
+    public async Task TheDrainDoesNotCarryTheFirstCallersExecutionContext()
+    {
+        var api = new EventsApi();
+        var service = Service(api);
+        Ambient.Value = "caller";
+        service.Expose(Exposure(1));
+        Ambient.Value = null;
+        await Flushed(service);
+        Assert.Single(api.Batches);
+        Assert.Null(api.SeenAmbient);
+    }
+
+    [Fact]
+    public async Task AFailureEscapingTheDrainEndsItSoFlushReturnsAndTheNextEventRestartsIt()
+    {
+        using var logs = new LogCapture();
+        var api = new EventsApi();
+        var service = Service(api);
+        var failed = 0;
+        service.BeforeTakeBatch = () =>
+        {
+            if (Interlocked.Exchange(ref failed, 1) == 0) throw new InvalidOperationException("boom");
+        };
+        service.Expose(Exposure(1));
+        var started = DateTime.UtcNow;
+        Assert.False(await service.FlushAsync(TimeSpan.FromSeconds(10)));
+        Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(5));
+        Assert.Contains(logs.Messages, m => m.Level == CoolhandLogLevel.Error && m.Message.Contains("boom"));
+        Assert.Empty(api.Batches);
+
+        service.Expose(Exposure(2));
+        await Flushed(service);
+        Assert.Equal(2, api.Batches.Single().Count);
+    }
+
+    [Fact]
     public async Task CoolhandFlushWaitsForExperimentEventsSentWithTheClientKey()
     {
         var gate = new TaskCompletionSource();
@@ -344,5 +469,37 @@ public class ExperimentEventServiceTests
         var request = fake.Api.Requests.Single();
         Assert.Equal("/api/v2/experiment_events", request.Uri.AbsolutePath);
         Assert.Equal("ch_test_key", request.Header("X-API-Key"));
+    }
+
+    [Fact]
+    public async Task CoolhandDisposeWaitsForQueuedExperimentEvents()
+    {
+        await using var fake = new FakeCoolhand();
+        fake.Api.Gate = Task.Delay(200);
+        fake.Api.Responder = (_, _) => FakeHandler.Json(202, "{\"results\":[]}");
+        fake.Client.Experiments.Expose(Exposure(1));
+        fake.Client.Dispose();
+        Assert.True(fake.Client.Experiments.IsIdle);
+        Assert.Equal("/api/v2/experiment_events", fake.Api.Requests.Single().Uri.AbsolutePath);
+    }
+
+    [Fact]
+    public async Task CoolhandFlushReturnsFalseWhileAFailedDrainLeavesEventsQueued()
+    {
+        using var logs = new LogCapture();
+        await using var fake = new FakeCoolhand();
+        fake.Api.Responder = (_, _) => FakeHandler.Json(202, "{\"results\":[]}");
+        var failed = 0;
+        fake.Client.Experiments.BeforeTakeBatch = () =>
+        {
+            if (Interlocked.Exchange(ref failed, 1) == 0) throw new InvalidOperationException("boom");
+        };
+        fake.Client.Experiments.Expose(Exposure(1));
+        Assert.False(await fake.Client.FlushAsync(TimeSpan.FromSeconds(10)));
+        Assert.Empty(fake.Api.Requests);
+
+        fake.Client.Experiments.Expose(Exposure(2));
+        Assert.True(await fake.Client.FlushAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(2, fake.Api.Requests.Single().Json["events"]!.AsArray().Count);
     }
 }

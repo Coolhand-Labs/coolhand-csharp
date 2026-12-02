@@ -8,7 +8,7 @@ namespace CoolhandLabs.Tests;
 
 /// <summary>
 /// The experiments API against a REAL Coolhand server; nothing here is mocked. Skipped unless
-/// COOLHAND_LIVE_BASE_URL is set, plus COOLHAND_LIVE_INGEST_KEY (experiment service, status, tags) or
+/// COOLHAND_LIVE_BASE_URL is set, plus COOLHAND_LIVE_INGEST_KEY (experiment event reporter, status, tags) or
 /// COOLHAND_LIVE_API_KEY (private-key endpoints). Every run reports experiments under fresh keys.
 /// </summary>
 [Collection("global")]
@@ -59,7 +59,7 @@ public class ExperimentsLiveTests
     private static async Task Flush(ExperimentEventService events) => Assert.True(await events.FlushAsync(TimeSpan.FromSeconds(30)));
 
     [LiveFact(Ingest)]
-    public async Task RegistersThroughTheExperimentServiceAndReadsTheStatusBackByKey()
+    public async Task RegistersThroughTheEventReporterAndReadsTheStatusBackByKey()
     {
         var key = FreshKey();
         var fingerprint = Hex(6);

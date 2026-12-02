@@ -2,12 +2,13 @@
 
 Coolhand tracks A/B tests ("experiments"): ones it detects in your traffic, ones you register over
 the API, and ones Squishling runs on live calls. Coolhand scores each one nightly against its
-`primary_metric` and records a verdict. The SDK covers three parts:
+`primary_metric` and records a verdict. The SDK covers four parts:
 
 - **Register, read and end** experiments with your **private** API key.
-- **The experiment service** (`coolhand.Experiments`): sends Squishling's registrations, exposures and
-  endings in batches with the ingest (public) key, and `ExperimentStatusAsync` checks whether an
-  experiment should still run.
+- **The experiment event reporter** (`coolhand.Experiments`): sends Squishling's registrations,
+  exposures and endings in batches with the ingest (public) key.
+- **`coolhand.ExperimentStatusAsync(key)`**: checks whether an experiment should still run; it works
+  with the ingest key too.
 - **Experiment tags** on captured logs, so an arm can be scored on the calls you tag with it.
 
 ## Register, read and end (private API key)
@@ -53,7 +54,7 @@ client's), and 422 (`{"errors": {field: [messages]}}`) for an invalid filter or 
 An arm registered without a template is scored on tagged logs: declare its `Declared` value (on the
 arm in the response) as the experiment tag on its calls; see below.
 
-## The experiment service (ingest key)
+## The experiment event reporter (ingest key)
 
 `coolhand.Experiments` takes Squishling's experiment events and sends them, unchanged, to
 `POST /api/v2/experiment_events` with the key the client holds. The ingest key is enough.
@@ -87,7 +88,7 @@ await coolhand.FlushAsync(TimeSpan.FromSeconds(10));   // before the process exi
 Warnings go to `CoolhandLog.Sink` unless `Silent` (the default). The event fields are in the API
 reference (`Report Experiment Events`).
 
-### Should it still run?
+## Should it still run? (either key)
 
 ```csharp
 ExperimentStatusInfo? status = await coolhand.ExperimentStatusAsync("TicketTriage#call/haiku_is_enough");
