@@ -75,7 +75,7 @@ public class CoolhandTests
         var lists = new HashSet<string>
         {
             "/api/v2/llm_request_logs", "/api/v2/llm_request_templates", "/api/v2/workloads", "/api/v2/step_templates",
-            "/api/v2/llm_references", "/api/v2/client_files", "/api/v2/public_content",
+            "/api/v2/llm_references", "/api/v2/client_files", "/api/v2/public_content", "/api/v2/inference_apis",
         };
         coolhand.Api.Responder = (req, _) => FakeHandler.Json(200, lists.Contains(req.RequestUri!.AbsolutePath) ? "[]" : "{\"id\":\"x\"}");
         var c = coolhand.Client;
@@ -86,17 +86,19 @@ public class CoolhandTests
         await c.SearchReferencedFilesAsync();
         await c.ListClientFilesAsync();
         await c.SearchHelpArticlesAsync();
+        await c.SearchModelsAsync();
         await c.GetTemplateAsync("t");
         await c.GetFeedbackAsync("f");
         await c.GetLogContentAsync("l");
         await c.GetStepTemplateAsync(1);
         await c.GetHelpArticleAsync("s");
+        await c.GetModelAsync("m");
         await c.LinkFeedbackAsync("o", "f");
         Assert.Equal(new[]
         {
             "/api/v2/llm_request_logs", "/api/v2/llm_request_templates", "/api/v2/workloads", "/api/v2/step_templates", "/api/v2/llm_references",
-            "/api/v2/client_files", "/api/v2/public_content", "/api/v2/llm_request_templates/t", "/api/v2/llm_request_log_feedbacks/f",
-            "/api/v2/llm_request_logs/l", "/api/v2/step_templates/1", "/api/v2/public_content/s", "/api/v2/optimizations/o/feedback_links",
+            "/api/v2/client_files", "/api/v2/public_content", "/api/v2/inference_apis", "/api/v2/llm_request_templates/t", "/api/v2/llm_request_log_feedbacks/f",
+            "/api/v2/llm_request_logs/l", "/api/v2/step_templates/1", "/api/v2/public_content/s", "/api/v2/inference_apis/m", "/api/v2/optimizations/o/feedback_links",
         }, coolhand.Api.Requests.Select(r => r.Uri.AbsolutePath));
         Assert.All(coolhand.Api.Requests, r => Assert.Equal("ch_test_key", r.Header("x-api-key")));
     }

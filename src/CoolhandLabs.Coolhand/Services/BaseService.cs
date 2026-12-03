@@ -97,6 +97,10 @@ public abstract class BaseService
     /// <summary>The full endpoint this service talks to.</summary>
     public string ApiEndpoint { get; }
 
+    /// <summary>For anonymous-capable services: a config with no key uses <c>COOLHAND_API_KEY</c>, else stays anonymous.</summary>
+    private protected static ServiceConfig WithEnvKeyFallback(ServiceConfig config) =>
+        config with { ApiKey = config.ApiKey ?? Environment.GetEnvironmentVariable("COOLHAND_API_KEY") ?? "" };
+
     /// <param name="config">Shared settings.</param>
     /// <param name="endpointPath">The path appended to the base URL, e.g. <c>/api/v2/llm_request_logs</c>.</param>
     /// <param name="allowAnonymous">Let a missing or blank key through as "no key" (only for public endpoints);
