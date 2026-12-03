@@ -307,7 +307,8 @@ public sealed class McpService : BaseService
 /// <remarks>
 /// Each method serializes the event and queues it on the caller's thread, then returns; a background task
 /// sends the queue one request at a time, up to 500 events per request, of which at most 50 registrations
-/// and endings (the rest wait for the next request), under the 10MB body limit. A network error, 429 or
+/// and endings (the rest wait for the next request), under the 10MB body limit; an event certain to be over
+/// the server's 128KB limit is dropped with a warning instead of queued. A network error, 429 or
 /// 5xx is retried once after a second (the server dedupes, so a resent batch is safe). A batch dropped
 /// after that is logged as an error whatever <c>Silent</c> says; a full queue (10,000 events) and every
 /// rejected event are warnings. Nothing is ever thrown. <c>Coolhand.FlushAsync</c> (or disposing the
@@ -320,6 +321,10 @@ public sealed class ExperimentEventService : BaseService
     internal const int DefaultMaxQueuedEvents = 10_000;
     // The server refuses an ingest-key body over 10MB with a 413; stay a little under it.
     internal const int DefaultMaxBatchBytes = 10 * 1024 * 1024 - 1024;
+    // The server rejects any one event over 128KB as Rails re-serializes it after stripping control characters,
+    // with non-ASCII left raw. A \uXXXX escape written here can be up to 6 bytes longer than the server's copy,
+    // and a \b or \f up to 2 longer (EscapeAllowance), so the check drops only events the server would reject.
+    internal const int MaxEventBytes = 128 * 1024;
     private const string Envelope = "{\"events\":[]}";
 
     // Label names the event in a rejection warning, since the server reports only its index in the request.
@@ -424,11 +429,11 @@ public sealed class ExperimentEventService : BaseService
         {
             var warnFull = false;
             TryEnqueue(type, experimentEvent, ref warnFull);
-            if (warnFull) Warn("experiment event queue is full (" + MaxQueuedEvents + "); dropping new events until it drains");
+            if (warnFull) WarnUnlessSilent("experiment event queue is full (" + MaxQueuedEvents + "); dropping new events until it drains");
         }
         catch (Exception e)
         {
-            Warn("dropped an " + type + " event: " + DescribeError(e));
+            WarnUnlessSilent("dropped an " + type + " event: " + DescribeError(e));
         }
     }
 
@@ -437,7 +442,7 @@ public sealed class ExperimentEventService : BaseService
         var actual = experimentEvent?["type"];
         if (Json.AsString(actual) != type)
         {
-            Warn("dropped an experiment event: expected type \"" + type + "\", got " + (actual is null ? "none" : Json.Stringify(actual)));
+            WarnUnlessSilent("dropped an experiment event: expected type \"" + type + "\", got " + (actual is null ? "none" : Json.Stringify(actual)));
             return;
         }
         // Checked before serializing too, so an outage doesn't make every caller serialize an event only to drop it.
@@ -449,9 +454,14 @@ public sealed class ExperimentEventService : BaseService
         // event can't sink the batch it would have joined.
         var json = Json.Stringify(experimentEvent);
         var bytes = Encoding.UTF8.GetByteCount(json);
+        if (bytes - EscapeAllowance(json) > MaxEventBytes)
+        {
+            WarnUnlessSilent("dropped an " + type + " event: it is larger than the 128KB event limit");
+            return;
+        }
         if (bytes + Envelope.Length > MaxBatchBytes)
         {
-            Warn("dropped an " + type + " event: it is larger than the 10MB request limit");
+            WarnUnlessSilent("dropped an " + type + " event: it is larger than the 10MB request limit");
             return;
         }
         var queued = new QueuedEvent(json, bytes, type != "experiment.exposure", Label(type, experimentEvent!));
@@ -472,6 +482,17 @@ public sealed class ExperimentEventService : BaseService
         warnFull = !_warnedFull;
         _warnedFull = true;
         return true;
+    }
+
+    // Steps over each escape whole, so the backslash of an escaped backslash can't start another.
+    private static int EscapeAllowance(string json)
+    {
+        var allowance = 0;
+        for (var i = json.IndexOf('\\'); i >= 0 && i + 1 < json.Length; i = json.IndexOf('\\', i + 2))
+        {
+            allowance += json[i + 1] switch { 'u' => 6, 'b' or 'f' => 2, _ => 0 };
+        }
+        return allowance;
     }
 
     private static string Label(string type, JsonObject e)
@@ -583,7 +604,7 @@ public sealed class ExperimentEventService : BaseService
         }
         catch (Exception e)
         {
-            Warn("sent " + batch.Count + " experiment event(s) but could not read the results: " + DescribeError(e));
+            WarnUnlessSilent("sent " + batch.Count + " experiment event(s) but could not read the results: " + DescribeError(e));
         }
     }
 
@@ -597,7 +618,7 @@ public sealed class ExperimentEventService : BaseService
             if (result is not JsonObject r || Json.AsString(r["status"]) != "rejected") continue;
             var index = r["index"] is JsonValue v && v.TryGetValue<int>(out var n) ? n : -1;
             var label = index >= 0 && index < batch.Count ? batch[index].Label : "experiment event " + Json.Text(r, "index");
-            Warn(label + " was rejected: " + Json.Stringify(r["errors"]));
+            WarnUnlessSilent(label + " was rejected: " + Json.Stringify(r["errors"]));
         }
     }
 }

@@ -98,7 +98,7 @@ public sealed record ExperimentArm(string? Key, string? Name, string? Role, stri
 
 /// <summary>One challenger of a Squishling experiment, per fingerprint.</summary>
 /// <param name="Fingerprint">The challenger's fingerprint.</param>
-/// <param name="Status"><c>running</c>, <c>concluded</c> or <c>cancelled</c>.</param>
+/// <param name="Status"><c>running</c>, <c>concluded</c> or <c>cancelled</c> (in an <see cref="Experiment"/>, any status the server sends).</param>
 /// <param name="TrafficPercent">The challenger's latest share of traffic, or null.</param>
 /// <param name="RegisteredAt">The first registration's <c>sent_at</c>; null until one arrives.</param>
 /// <param name="EndedAt">When it ended, or null.</param>
@@ -108,22 +108,25 @@ public sealed record ExperimentRevision(string Fingerprint, string Status, doubl
 
     internal static bool IsStatus(string? value) => value is not null && Statuses.Contains(value);
 
-    /// <summary>A revision, or null if <paramref name="node"/> has no string fingerprint or no known status.</summary>
-    internal static ExperimentRevision? FromJson(JsonNode? node)
+    /// <summary>
+    /// A revision, or null if <paramref name="node"/> has no string fingerprint or status, or, with
+    /// <paramref name="knownStatusOnly"/>, a status other than the three above.
+    /// </summary>
+    internal static ExperimentRevision? FromJson(JsonNode? node, bool knownStatusOnly)
     {
         if (node is not JsonObject o || Json.AsString(o["fingerprint"]) is not { } fingerprint) return null;
-        if (Json.AsString(o["status"]) is not { } status || !IsStatus(status)) return null;
+        if (Json.AsString(o["status"]) is not { } status || (knownStatusOnly && !IsStatus(status))) return null;
         var traffic = o["traffic_percent"] is JsonValue v && Json.IsNumber(v) ? v.GetValue<double>() : (double?)null;
         return new ExperimentRevision(fingerprint, status, traffic, Json.AsString(o["registered_at"]), Json.AsString(o["ended_at"]));
     }
 
-    /// <summary>Every revision in <paramref name="node"/>, or null if any of them is malformed.</summary>
+    /// <summary>Every revision in <paramref name="node"/>, or null if any of them is malformed or has an unknown status.</summary>
     internal static IReadOnlyList<ExperimentRevision>? ListFromJson(JsonNode? node)
     {
         var revisions = new List<ExperimentRevision>();
         foreach (var entry in node as JsonArray ?? new JsonArray())
         {
-            if (FromJson(entry) is not { } revision) return null;
+            if (FromJson(entry, knownStatusOnly: true) is not { } revision) return null;
             revisions.Add(revision);
         }
         return revisions;
@@ -196,7 +199,9 @@ public sealed record Experiment(
             Json.Text(node, "recommended_arm_key"),
             (obj?["arms"] as JsonArray ?? new JsonArray()).Select(ExperimentArm.FromJson).ToList(),
             obj?["result"]?.DeepClone() as JsonObject,
-            obj?["revisions"] is JsonArray revisions ? revisions.Select(ExperimentRevision.FromJson).OfType<ExperimentRevision>().ToList() : null,
+            obj?["revisions"] is JsonArray revisions
+                ? revisions.Select(r => ExperimentRevision.FromJson(r, knownStatusOnly: false)).OfType<ExperimentRevision>().ToList()
+                : null,
             node);
     }
 }

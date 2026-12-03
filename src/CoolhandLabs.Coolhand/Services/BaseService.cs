@@ -612,7 +612,7 @@ public abstract class BaseService
     }
 
     /// <summary>A warning with the SDK's prefix and the key masked, unless silent.</summary>
-    internal void Warn(string message) => Log.WarnUnlessSilent("[coolhand-csharp] ⚠️ " + Mask(message));
+    internal void WarnUnlessSilent(string message) => Log.WarnUnlessSilent("[coolhand-csharp] ⚠️ " + Mask(message));
 
     /// <summary>Logs a separator line (when not silent).</summary>
     internal void LogSeparator() => Log.Info(new string('═', 60));

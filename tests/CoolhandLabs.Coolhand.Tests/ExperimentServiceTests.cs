@@ -194,8 +194,17 @@ public class ExperimentServiceTests
     public void ARevisionWithANullTrafficPercentReadsAsNull()
     {
         var revision = ExperimentRevision.FromJson(JsonNode.Parse(
-            "{\"fingerprint\":\"3f9a\",\"status\":\"running\",\"traffic_percent\":null,\"registered_at\":null,\"ended_at\":null}"));
+            "{\"fingerprint\":\"3f9a\",\"status\":\"running\",\"traffic_percent\":null,\"registered_at\":null,\"ended_at\":null}"), knownStatusOnly: true);
         Assert.Equal(new ExperimentRevision("3f9a", "running", null, null, null), revision);
+    }
+
+    [Fact]
+    public async Task GetKeepsARevisionWithAStatusTheSdkDoesNotKnowYet()
+    {
+        var detail = Detail.Replace(Revisions,
+            "[{\"fingerprint\":\"3f9a\",\"status\":\"paused\",\"traffic_percent\":20.0},{\"status\":\"running\"}]", StringComparison.Ordinal);
+        var experiment = await new ExperimentService(Config(Answer(200, detail))).GetExperimentAsync("exp_1");
+        Assert.Equal(new ExperimentRevision("3f9a", "paused", 20.0, null, null), experiment.Revisions!.Single());
     }
 
     [Fact]
@@ -268,6 +277,7 @@ public class ExperimentServiceTests
     [InlineData(200, "not json")]
     [InlineData(200, "{\"key\":\"k\",\"status\":\"paused\",\"started_at\":\"x\",\"evaluate_at\":\"y\"}")]
     [InlineData(200, "{\"key\":\"k\",\"status\":\"running\",\"started_at\":\"x\",\"evaluate_at\":\"y\",\"revisions\":[{\"status\":\"running\"}]}")]
+    [InlineData(200, "{\"key\":\"k\",\"status\":\"running\",\"started_at\":\"x\",\"evaluate_at\":\"y\",\"revisions\":[{\"fingerprint\":\"a\",\"status\":\"paused\"}]}")]
     public async Task StatusIsNullAndWarnsOnAServerErrorOrABadBody(int code, string body)
     {
         using var logs = new LogCapture();

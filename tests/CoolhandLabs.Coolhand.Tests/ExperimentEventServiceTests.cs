@@ -47,14 +47,21 @@ public class ExperimentEventServiceTests
             return Responder(n, events);
         }
 
-        public static HttpResponseMessage Accepted(JsonArray events)
-        {
-            var results = new JsonArray(events.Select((e, i) => (JsonNode)new JsonObject
+        public static HttpResponseMessage Accepted(JsonArray events) => Respond(Results(events, _ => null));
+
+        /// <summary>One result per event in the batch, rejected with the errors <paramref name="errorsFor"/> gives (null accepts it).</summary>
+        public static JsonArray Results(JsonArray events, Func<JsonNode, JsonObject?> errorsFor) =>
+            new(events.Select((e, i) =>
             {
-                ["index"] = i, ["type"] = e!["type"]?.DeepClone(), ["status"] = "accepted", ["errors"] = null,
+                var errors = errorsFor(e!);
+                return (JsonNode)new JsonObject
+                {
+                    ["index"] = i, ["type"] = e!["type"]?.DeepClone(), ["status"] = errors is null ? "accepted" : "rejected", ["errors"] = errors,
+                };
             }).ToArray());
-            return FakeHandler.Json(202, new JsonObject { ["results"] = results }.ToJsonString());
-        }
+
+        public static HttpResponseMessage Respond(JsonArray results) =>
+            FakeHandler.Json(202, new JsonObject { ["results"] = results }.ToJsonString());
     }
 
     private static readonly AsyncLocal<string?> Ambient = new();
@@ -202,6 +209,94 @@ public class ExperimentEventServiceTests
     }
 
     [Fact]
+    public async Task DropsWithAWarningAnEventOverTheServers128KBEventLimit()
+    {
+        using var logs = new LogCapture();
+        var api = new EventsApi();
+        var service = Service(api, silent: false);
+        var over = Exposure(1);
+        over["facts"] = new JsonObject { ["error_message"] = new string('x', ExperimentEventService.MaxEventBytes) };
+        var under = Exposure(2);
+        under["facts"] = new JsonObject { ["error_message"] = new string('x', ExperimentEventService.MaxEventBytes - 1_000) };
+        service.Expose(over);
+        service.Expose(under);
+        await Flushed(service);
+        Assert.Equal("call-2", api.Batches.Single().Single()!["call_id"]!.GetValue<string>());
+        Assert.Contains("larger than the 128KB event limit", logs.All);
+    }
+
+    [Fact]
+    public async Task KeepsAnEventOver128KBOnlyBecauseOfEscapesTheServerDoesNotWrite()
+    {
+        using var logs = new LogCapture();
+        var api = new EventsApi();
+        var service = Service(api, silent: false);
+        var emoji = Exposure(1);
+        // 12 bytes per emoji as escaped here, 4 as the server measures it: about 240KB sent, 80KB to the server.
+        emoji["facts"] = new JsonObject { ["error_message"] = string.Concat(Enumerable.Repeat(char.ConvertFromUtf32(0x1F600), 20_000)) };
+        service.Expose(emoji);
+        await Flushed(service);
+        Assert.Equal("call-1", api.Batches.Single().Single()!["call_id"]!.GetValue<string>());
+        Assert.DoesNotContain("event limit", logs.All);
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public async Task TheEventLimitIsExactly128KB(int bytesOver, bool kept)
+    {
+        using var logs = new LogCapture();
+        var api = new EventsApi();
+        var service = Service(api, silent: false);
+        var sized = Exposure(1);
+        sized["facts"] = new JsonObject { ["error_message"] = "" };
+        var overhead = Encoding.UTF8.GetByteCount(Internal.Json.Stringify(sized));
+        sized["facts"]!["error_message"] = new string('x', ExperimentEventService.MaxEventBytes - overhead + bytesOver);
+        Assert.Equal(ExperimentEventService.MaxEventBytes + bytesOver, Encoding.UTF8.GetByteCount(Internal.Json.Stringify(sized)));
+        service.Expose(sized);
+        service.Expose(Exposure(2));
+        await Flushed(service);
+        Assert.Equal(kept ? new[] { "call-1", "call-2" } : new[] { "call-2" },
+            api.Batches.SelectMany(b => b).Select(e => e!["call_id"]!.GetValue<string>()));
+        Assert.Equal(!kept, logs.All.Contains("larger than the 128KB event limit", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GivesNoAllowanceForAnEscapedBackslashFollowedByU()
+    {
+        using var logs = new LogCapture();
+        var api = new EventsApi();
+        var service = Service(api, silent: false);
+        var literal = Exposure(1);
+        // The text A, written \\u0041 here and by the server alike: no escape, so nothing to allow for.
+        literal["facts"] = new JsonObject { ["error_message"] = string.Concat(Enumerable.Repeat("\\u0041", ExperimentEventService.MaxEventBytes / 7)) };
+        service.Expose(literal);
+        service.Expose(Exposure(2));
+        await Flushed(service);
+        Assert.Equal("call-2", api.Batches.Single().Single()!["call_id"]!.GetValue<string>());
+        Assert.Contains("larger than the 128KB event limit", logs.All);
+    }
+
+    [Fact]
+    public async Task KeepsAnEventOver128KBOnlyBecauseOfControlCharactersTheServerStrips()
+    {
+        using var logs = new LogCapture();
+        var api = new EventsApi();
+        var service = Service(api, silent: false);
+        var controls = Exposure(1);
+        // 7000 bytes of \u0001, \b and \f here that the server strips before measuring.
+        controls["facts"] = new JsonObject
+        {
+            ["error_message"] = new string('x', ExperimentEventService.MaxEventBytes - 1_000) + new string((char)1, 1_000)
+                + new string((char)8, 250) + new string((char)12, 250),
+        };
+        service.Expose(controls);
+        await Flushed(service);
+        Assert.Equal("call-1", api.Batches.Single().Single()!["call_id"]!.GetValue<string>());
+        Assert.DoesNotContain("event limit", logs.All);
+    }
+
+    [Fact]
     public async Task NeverThrowsIntoTheCaller()
     {
         using var logs = new LogCapture();
@@ -297,16 +392,21 @@ public class ExperimentEventServiceTests
         Assert.DoesNotContain("Dropped", logs.All);
     }
 
-    [Fact]
-    public async Task DoesNotRetryAnotherClientErrorAndReportsTheDropEvenWhenSilent()
+    [Theory]
+    [InlineData(400)]
+    [InlineData(401)]
+    [InlineData(413)]
+    [InlineData(422)]
+    public async Task DoesNotRetryAnotherClientErrorAndReportsTheDropEvenWhenSilent(int status)
     {
         using var logs = new LogCapture();
-        var api = new EventsApi { Responder = (_, _) => FakeHandler.Json(422, "{\"errors\":{\"events\":[\"too many\"]}}") };
+        var api = new EventsApi { Responder = (_, _) => FakeHandler.Json(status, "{\"errors\":{\"events\":[\"too many\"]}}") };
         var service = Service(api);
         service.Expose(Exposure(1));
         await Flushed(service);
         Assert.Single(api.Batches);
-        Assert.Contains(logs.Messages, m => m.Level == CoolhandLogLevel.Error && m.Message.Contains("Dropped 1 experiment event(s)", StringComparison.Ordinal));
+        Assert.Contains(logs.Messages, m => m.Level == CoolhandLogLevel.Error && m.Message.Contains("Dropped 1 experiment event(s)", StringComparison.Ordinal)
+            && m.Message.Contains("(" + status + ")", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -325,11 +425,16 @@ public class ExperimentEventServiceTests
     [Fact]
     public async Task WarnsForEachRejectedEventNamingItAndStaysQuietWhenSilent()
     {
-        HttpResponseMessage Rejecting(int n, JsonArray events) => FakeHandler.Json(202,
-            "{\"results\":[{\"index\":0,\"type\":\"experiment.exposure\",\"status\":\"accepted\",\"errors\":null},"
-            + "{\"index\":1,\"type\":\"experiment.exposure\",\"status\":\"rejected\",\"errors\":{\"unit_bucket\":[\"must be 0-9999\"]}},"
-            + "{\"index\":2,\"type\":\"experiment.ended\",\"status\":\"rejected\",\"errors\":{\"ended_at\":[\"is missing\"]}},"
-            + "{\"index\":9,\"type\":null,\"status\":\"rejected\",\"errors\":{}}]}");
+        // Built from the batch actually sent: the drain can start before the later events are queued.
+        HttpResponseMessage Rejecting(int n, JsonArray events)
+        {
+            var results = EventsApi.Results(events, e =>
+                e["call_id"]?.GetValue<string>() == "call-2" ? new JsonObject { ["unit_bucket"] = new JsonArray("must be 0-9999") }
+                : e["type"]?.GetValue<string>() == "experiment.ended" ? new JsonObject { ["ended_at"] = new JsonArray("is missing") }
+                : null);
+            results.Add(new JsonObject { ["index"] = 9, ["type"] = null, ["status"] = "rejected", ["errors"] = new JsonObject() });
+            return EventsApi.Respond(results);
+        }
         using var logs = new LogCapture();
         var loud = Service(new EventsApi { Responder = Rejecting }, silent: false);
         loud.Expose(Exposure(1));
@@ -341,10 +446,12 @@ public class ExperimentEventServiceTests
         Assert.Contains("experiment event 9 was rejected", logs.All);
         Assert.DoesNotContain("call-1", logs.All);
 
+        using var quietLogs = new LogCapture();
         var quiet = Service(new EventsApi { Responder = Rejecting });
-        quiet.Expose(Exposure(3));
+        quiet.Expose(Exposure(2));
+        quiet.Ended(Ending("cafe"));
         await Flushed(quiet);
-        Assert.DoesNotContain("call-3", logs.All);
+        Assert.DoesNotContain("was rejected", quietLogs.All);
     }
 
     [Fact]

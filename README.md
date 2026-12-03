@@ -278,6 +278,9 @@ request. Cancelling a `CancellationToken` you passed always throws `OperationCan
 - **Experiment events don't keep the process alive.** Node's pending experiment events hold the event
   loop open until sent; .NET background tasks don't, so call `FlushAsync` (or dispose the client)
   before exit, as for captured logs. There is no exit hook.
+- **Oversized experiment events are dropped before queueing.** An event certain to be over the
+  server's 128KB per-event limit is dropped with a warning when it is queued; node queues and sends
+  it, and the server rejects it.
 
 ## Security
 

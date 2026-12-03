@@ -282,6 +282,8 @@ public sealed class ExperimentService : BaseService
         Experiment.FromJson(await GetJsonAsync(url, "Experiment", ct).ConfigureAwait(false));
 
     /// <summary>Registers an A/B test for Coolhand to score nightly (private API key). Null on a dry run, which sends nothing.</summary>
+    /// <exception cref="ArgumentNullException">If <paramref name="parameters"/> is null.</exception>
+    /// <exception cref="ArgumentException">If <c>Arms</c> is null or holds a null arm (checked on a dry run too).</exception>
     /// <exception cref="CoolhandHttpException">422 (<c>{"errors": {field: [messages]}}</c>) for an invalid or taken key, a bad arm set or too many running tests.</exception>
     public Task<Experiment?> RegisterExperimentAsync(RegisterExperimentParams parameters, CancellationToken ct = default)
     {
@@ -312,6 +314,7 @@ public sealed class ExperimentService : BaseService
     /// Null on a dry run, which sends nothing.
     /// </summary>
     /// <exception cref="ArgumentException">If <paramref name="id"/> is blank or a dot-segment (checked on a dry run too).</exception>
+    /// <exception cref="ArgumentNullException">If <paramref name="parameters"/> is null.</exception>
     /// <exception cref="CoolhandHttpException">422 for reopening an ended test or an invalid field; 404 for an unknown id.</exception>
     public Task<Experiment?> UpdateExperimentAsync(string id, UpdateExperimentParams parameters, CancellationToken ct = default)
     {
@@ -376,7 +379,7 @@ public sealed class ExperimentService : BaseService
             var timeout = RequestTimeout < StatusTimeout ? RequestTimeout : StatusTimeout;
             var body = await GetJsonAsync(ByKeyUrl(key, "experimentStatus"), "Experiment", CancellationToken.None, timeout).ConfigureAwait(false);
             if (ExperimentStatusInfo.FromJson(body) is { } status) return status;
-            Warn("experimentStatus(\"" + key + "\"): unexpected response shape");
+            WarnUnlessSilent("experimentStatus(\"" + key + "\"): unexpected response shape");
         }
         catch (CoolhandHttpException e) when (e.StatusCode == 404)
         {
@@ -384,7 +387,7 @@ public sealed class ExperimentService : BaseService
         }
         catch (Exception e)
         {
-            Warn("experimentStatus(\"" + key + "\") failed: " + DescribeError(e));
+            WarnUnlessSilent("experimentStatus(\"" + key + "\") failed: " + DescribeError(e));
         }
         lock (_statusLock)
         {

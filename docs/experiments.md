@@ -41,13 +41,13 @@ if (experiment is not null)   // null on a dry run
 |---|---|---|
 | `ListExperimentsAsync(params?)` | `GET /api/v2/experiments` | Filters: `Status`, `Origin`, `Kind`, `WorkloadId`, `Page`, `Per` (max 100). Pagination is read from the `X-*` headers. |
 | `GetExperimentAsync(id)` | `GET /api/v2/experiments/{id}` | Adds `Result` (the last evaluation) and `Revisions`. |
-| `GetExperimentByKeyAsync(key)` | `GET /api/v2/experiments/by_key/{key}` | Each `/`-separated part of the key is percent-encoded on its own (`a#b/c` → `a%23b/c`). A key with an empty, `.` or `..` part (`a/`, `a//b`, `a/../b`) can't be put in that path, so it is refused with `ArgumentException` before sending. |
+| `GetExperimentByKeyAsync(key)` | `GET /api/v2/experiments/by_key/{key}` | Each `/`-separated part of the key is percent-encoded on its own (`a#b/c` → `a%23b/c`). A key with an empty, `.` or `..` part (`a/`, `a//b`, `a/../b`) can't be put in that path, so it is refused with `ArgumentException` before sending. With the ingest key the server answers only for a Squishling experiment, with just its status fields (the rest null, `Arms` empty): use `ExperimentStatusAsync` instead. |
 | `RegisterExperimentAsync(params)` | `POST /api/v2/experiments` | 2-10 arms, exactly one `champion`. Timestamps are sent as ISO-8601 UTC. |
 | `UpdateExperimentAsync(id, params)` | `PATCH /api/v2/experiments/{id}` | `Name`, `Hypothesis`, `PrimaryMetric`, `EvaluateAt`, or `Status` `concluded`/`cancelled`. Only the fields given are sent. An ended test can't be reopened. |
 
 Each returns an `Experiment` (`Id`, `Key`, `Name`, `Status`, `Arms`, ...; `Raw` holds the full JSON).
 Enum fields are the wire strings. Every method throws `CoolhandHttpException` with `StatusCode` on a
-non-2xx response: 401 for a missing, invalid or public key, 404 for an unknown id or key (or another
+non-2xx response: 401 for a missing or invalid key, or a public key (except `GetExperimentByKeyAsync`), 404 for an unknown id or key (or another
 client's), and 422 (`{"errors": {field: [messages]}}`) for an invalid filter or body.
 `RegisterExperimentAsync` and `UpdateExperimentAsync` return `null` on a dry run.
 
@@ -69,7 +69,8 @@ await coolhand.FlushAsync(TimeSpan.FromSeconds(10));   // before the process exi
 
 - Each method serializes the event and queues it on the caller's thread, then returns. **Nothing ever
   throws.** The event's `type` must match the method, or the event is dropped with a warning; so is
-  one that can't be serialized (e.g. a `NaN`), without affecting the rest.
+  one that can't be serialized (e.g. a `NaN`), or that is certain to be over the server's 128KB
+  per-event limit, without affecting the rest.
 - A background task sends the queue one request at a time: up to 500 events per request, at most 50
   of them registrations and endings (the rest wait for the next request, in order), and under the
   10MB body limit.
