@@ -58,8 +58,7 @@ public sealed class LoggingService : BaseService
     // Server warnings mean the log was saved, but not as declared: surface them, never throw.
     private void LogWarnings(IReadOnlyList<string> warnings)
     {
-        if (Silent) return;
-        foreach (var warning in warnings) Log.Warn("[coolhand-csharp] ⚠️ Coolhand warning: " + warning);
+        foreach (var warning in warnings) WarnUnlessSilent("Coolhand warning: " + warning);
     }
 
     private void LogRequestInfo(CallData callData, MatchedPattern? matchedPattern)

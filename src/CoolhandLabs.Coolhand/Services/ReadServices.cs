@@ -212,3 +212,198 @@ public sealed class HelpCenterDocsService : BaseService
     public async Task<IReadOnlyList<JsonNode>> ListHelpCategoriesAsync(CancellationToken ct = default) =>
         Items(await GetJsonAsync(ApiEndpoint + "/categories", "Help center", ct).ConfigureAwait(false), "Help center");
 }
+
+/// <summary>
+/// Experiments (A/B tests) at <c>/api/v2/experiments</c>: list, show (by hashid or by key), register and
+/// update with the <b>private</b> key, throwing on failure like the other read services; plus
+/// <see cref="ExperimentStatusAsync"/>, which works with the ingest key and never throws.
+/// </summary>
+public sealed class ExperimentService : BaseService
+{
+    // The server answers the status read with Cache-Control: max-age=60, private.
+    private const long StatusCacheTtlMs = 60_000;
+    // Short, so a blip, or an experiment this process has just reported, isn't unknown for a minute.
+    private const long FailedStatusCacheTtlMs = 5_000;
+
+    private sealed class StatusEntry
+    {
+        public long ExpiresAt;
+        public Task<ExperimentStatusInfo?> Status = Task.FromResult<ExperimentStatusInfo?>(null);
+    }
+
+    private readonly object _statusLock = new();
+    private readonly Dictionary<string, StatusEntry> _statusCache = new(StringComparer.Ordinal);
+
+    /// <summary>Milliseconds on a monotonic clock; replaceable in tests.</summary>
+    internal Func<long> NowMs { get; set; } = () => Environment.TickCount64;
+
+    /// <summary>How long a status read waits (or the request timeout, if lower); replaceable in tests.</summary>
+    // Callers wait on the status before an assignment, so a hung API must cost them seconds, not 30.
+    internal TimeSpan StatusTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>Creates the service.</summary>
+    public ExperimentService(ServiceConfig config) : base(config, "/api/v2/experiments") { }
+
+    /// <summary>
+    /// Lists the client's experiments, newest first, detected and registered alike (private API key).
+    /// Pagination is read from the <c>X-Page</c>/<c>X-Per-Page</c>/<c>X-Total-Count</c>/<c>X-Total-Pages</c> headers.
+    /// </summary>
+    /// <exception cref="CoolhandHttpException">401 for a missing, invalid or public key; 422 for an unknown status, origin or kind.</exception>
+    public async Task<Page<Experiment>> ListExperimentsAsync(ListExperimentsParams? parameters = null, CancellationToken ct = default)
+    {
+        var p = parameters ?? new ListExperimentsParams();
+        var q = new Query()
+            .Set("status", p.Status)
+            .Set("origin", p.Origin)
+            .Set("kind", p.Kind)
+            .Set("workload_id", p.WorkloadId)
+            .Set("page", p.Page)
+            .Set("per", p.Per);
+        var page = await ListPageAsync(q.AppendTo(ApiEndpoint), "Experiment", p.Page, p.Per, ct).ConfigureAwait(false);
+        return new Page<Experiment>(page.Items.Select(Experiment.FromJson).ToList(), page.Pagination);
+    }
+
+    /// <summary>One experiment by hashid, with its last evaluation (<c>Result</c>) and <c>Revisions</c> (private API key).</summary>
+    /// <exception cref="ArgumentException">If <paramref name="id"/> is blank or a dot-segment.</exception>
+    /// <exception cref="CoolhandHttpException">404 for an unknown id or another client's.</exception>
+    public Task<Experiment> GetExperimentAsync(string id, CancellationToken ct = default) =>
+        GetExperimentAtAsync(BuildResourceUrl(id, "getExperiment: id must be a non-empty string"), ct);
+
+    /// <summary>
+    /// One experiment by the key it was registered with (private API key); the same body as
+    /// <see cref="GetExperimentAsync"/>. Each <c>/</c>-separated part of the key is encoded on its own.
+    /// </summary>
+    /// <exception cref="ArgumentException">If <paramref name="key"/> is blank or has an empty, <c>.</c> or <c>..</c> part.</exception>
+    /// <exception cref="CoolhandHttpException">404 for an unknown key.</exception>
+    public Task<Experiment> GetExperimentByKeyAsync(string key, CancellationToken ct = default) =>
+        GetExperimentAtAsync(ByKeyUrl(key, "getExperimentByKey"), ct);
+
+    private async Task<Experiment> GetExperimentAtAsync(string url, CancellationToken ct) =>
+        Experiment.FromJson(await GetJsonAsync(url, "Experiment", ct).ConfigureAwait(false));
+
+    /// <summary>Registers an A/B test for Coolhand to score nightly (private API key). Null on a dry run, which sends nothing.</summary>
+    /// <exception cref="ArgumentNullException">If <paramref name="parameters"/> is null.</exception>
+    /// <exception cref="ArgumentException">If <c>Arms</c> is null or holds a null arm (checked on a dry run too).</exception>
+    /// <exception cref="CoolhandHttpException">422 (<c>{"errors": {field: [messages]}}</c>) for an invalid or taken key, a bad arm set or too many running tests.</exception>
+    public Task<Experiment?> RegisterExperimentAsync(RegisterExperimentParams parameters, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(parameters);
+        if (parameters.Arms is null || parameters.Arms.Any(arm => arm is null))
+        {
+            throw new ArgumentException("registerExperiment: arms must be a list of arms");
+        }
+        var body = new JsonObject { ["key"] = parameters.Key, ["name"] = parameters.Name };
+        if (parameters.Hypothesis is not null) body["hypothesis"] = parameters.Hypothesis;
+        if (parameters.Kind is not null) body["kind"] = parameters.Kind;
+        if (parameters.PrimaryMetric is not null) body["primary_metric"] = parameters.PrimaryMetric;
+        if (parameters.StartedAt is not null) body["started_at"] = ToTimestampParam(parameters.StartedAt);
+        body["evaluate_at"] = ToTimestampParam(parameters.EvaluateAt);
+        if (parameters.WorkloadId is not null) body["workload_id"] = parameters.WorkloadId;
+        body["arms"] = new JsonArray(parameters.Arms.Select(arm => (JsonNode)arm.ToJson()).ToArray());
+        if (DryRun)
+        {
+            Log.Info("🚫 DRY RUN: Skipping registerExperiment for key \"" + parameters.Key + "\"");
+            return Task.FromResult<Experiment?>(null);
+        }
+        return SendExperimentAsync(HttpMethod.Post, ApiEndpoint, body, ct);
+    }
+
+    /// <summary>
+    /// Changes an experiment's name, hypothesis, <c>evaluate_at</c> or <c>primary_metric</c>, or ends it with
+    /// <c>Status</c> <c>concluded</c> or <c>cancelled</c> (private API key). Only the fields given are sent.
+    /// Null on a dry run, which sends nothing.
+    /// </summary>
+    /// <exception cref="ArgumentException">If <paramref name="id"/> is blank or a dot-segment, or <paramref name="parameters"/> sets no field (checked on a dry run too).</exception>
+    /// <exception cref="ArgumentNullException">If <paramref name="parameters"/> is null.</exception>
+    /// <exception cref="CoolhandHttpException">422 for reopening an ended test or an invalid field; 404 for an unknown id.</exception>
+    public Task<Experiment?> UpdateExperimentAsync(string id, UpdateExperimentParams parameters, CancellationToken ct = default)
+    {
+        var url = BuildResourceUrl(id, "updateExperiment: id must be a non-empty string");
+        ArgumentNullException.ThrowIfNull(parameters);
+        var body = new JsonObject();
+        if (parameters.Name is not null) body["name"] = parameters.Name;
+        if (parameters.Hypothesis is not null) body["hypothesis"] = parameters.Hypothesis;
+        if (parameters.PrimaryMetric is not null) body["primary_metric"] = parameters.PrimaryMetric;
+        if (parameters.EvaluateAt is not null) body["evaluate_at"] = ToTimestampParam(parameters.EvaluateAt);
+        if (parameters.Status is not null) body["status"] = parameters.Status;
+        // The server answers an empty experiment object with a 400, not a 422 naming a field.
+        if (body.Count == 0) throw new ArgumentException("updateExperiment: parameters must set at least one field");
+        if (DryRun)
+        {
+            Log.Info("🚫 DRY RUN: Skipping updateExperiment for experiment " + id);
+            return Task.FromResult<Experiment?>(null);
+        }
+        return SendExperimentAsync(HttpMethod.Patch, url, body, ct);
+    }
+
+    private async Task<Experiment?> SendExperimentAsync(HttpMethod method, string url, JsonObject experiment, CancellationToken ct)
+    {
+        var sent = Experiment.FromJson((await SendJsonAsync(method, url, new JsonObject { ["experiment"] = experiment }, "Experiment", ct).ConfigureAwait(false)).Body);
+        // A write from this process must not be answered from a status read cached before it.
+        if (sent.Key is { } key)
+        {
+            lock (_statusLock) _statusCache.Remove(key);
+        }
+        return sent;
+    }
+
+    /// <summary>
+    /// Whether an experiment, and each of its fingerprints, should still run
+    /// (<c>GET /api/v2/experiments/by_key/{key}</c>). Works with the ingest key, which reads only experiments
+    /// Squishling reported, as well as the private key. Each answer is cached per key for 60 seconds (a 404 or
+    /// failure for 5), and concurrent calls for one key share a request, which gives up after 5 seconds (or
+    /// the request timeout, if lower). A successful register or update through this service clears the cached
+    /// answer for that key.
+    /// </summary>
+    /// <returns>The status, or null for an unknown key, an unusable key, any error or a timeout. Never throws,
+    /// except <see cref="OperationCanceledException"/> when <paramref name="ct"/> is cancelled (the shared request goes on).</returns>
+    public Task<ExperimentStatusInfo?> ExperimentStatusAsync(string key, CancellationToken ct = default)
+    {
+        Task<ExperimentStatusInfo?> status;
+        lock (_statusLock)
+        {
+            var now = NowMs();
+            var cacheKey = key ?? "";
+            if (_statusCache.TryGetValue(cacheKey, out var cached) && cached.ExpiresAt > now)
+            {
+                status = cached.Status;
+            }
+            else
+            {
+                foreach (var stale in _statusCache.Where(pair => pair.Value.ExpiresAt <= now).Select(pair => pair.Key).ToList())
+                {
+                    _statusCache.Remove(stale);
+                }
+                var entry = new StatusEntry { ExpiresAt = now + StatusCacheTtlMs };
+                _statusCache[cacheKey] = entry;
+                entry.Status = RunDetached(() => FetchStatusAsync(key, entry));
+                status = entry.Status;
+            }
+        }
+        return ct.CanBeCanceled ? status.WaitAsync(ct) : status;
+    }
+
+    private async Task<ExperimentStatusInfo?> FetchStatusAsync(string? key, StatusEntry entry)
+    {
+        try
+        {
+            var timeout = RequestTimeout < StatusTimeout ? RequestTimeout : StatusTimeout;
+            var body = await GetJsonAsync(ByKeyUrl(key, "experimentStatus"), "Experiment", CancellationToken.None, timeout).ConfigureAwait(false);
+            if (ExperimentStatusInfo.FromJson(body) is { } status) return status;
+            WarnUnlessSilent("experimentStatus(\"" + key + "\"): unexpected response shape");
+        }
+        catch (CoolhandHttpException e) when (e.StatusCode == 404)
+        {
+            // The normal answer for an experiment the server doesn't know (yet).
+        }
+        catch (Exception e)
+        {
+            WarnUnlessSilent("experimentStatus(\"" + key + "\") failed: " + DescribeError(e));
+        }
+        lock (_statusLock)
+        {
+            entry.ExpiresAt = Math.Min(entry.ExpiresAt, NowMs() + FailedStatusCacheTtlMs);
+        }
+        return null;
+    }
+}

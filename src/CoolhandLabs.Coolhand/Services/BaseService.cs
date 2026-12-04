@@ -232,9 +232,12 @@ public abstract class BaseService
     }
 
     /// <summary>A UTF-8 JSON body.</summary>
-    internal static HttpContent JsonBody(JsonNode payload)
+    internal static HttpContent JsonBody(JsonNode payload) => JsonBody(Json.Stringify(payload));
+
+    /// <summary>A UTF-8 JSON body from already-serialized JSON.</summary>
+    internal static HttpContent JsonBody(string json)
     {
-        var content = new ByteArrayContent(Encoding.UTF8.GetBytes(Json.Stringify(payload)));
+        var content = new ByteArrayContent(Encoding.UTF8.GetBytes(json));
         content.Headers.TryAddWithoutValidation("Content-Type", "application/json");
         return content;
     }
@@ -358,11 +361,13 @@ public abstract class BaseService
 
     /// <summary>
     /// Sends <paramref name="request"/> and returns the body, throwing <see cref="CoolhandHttpException"/>
-    /// on a non-2xx response and <see cref="CoolhandException"/> on a network failure or redirect.
+    /// on a non-2xx response and <see cref="CoolhandException"/> on a network failure or redirect. A
+    /// <c>timeout</c> overrides <see cref="RequestTimeout"/> for this one request.
     /// </summary>
-    internal async Task<RawResponse> FetchWithHeadersAsync(HttpRequestMessage request, string errorPrefix, CancellationToken ct)
+    internal async Task<RawResponse> FetchWithHeadersAsync(HttpRequestMessage request, string errorPrefix, CancellationToken ct,
+        TimeSpan? timeout = null)
     {
-        var (bytes, headers, status) = await SendCheckedAsync(request, errorPrefix, ct).ConfigureAwait(false);
+        var (bytes, headers, status) = await SendCheckedAsync(request, errorPrefix, ct, timeout).ConfigureAwait(false);
         return new RawResponse(Encoding.UTF8.GetString(bytes), headers, status);
     }
 
@@ -374,7 +379,7 @@ public abstract class BaseService
     }
 
     private async Task<(byte[] Bytes, ResponseHeaders Headers, int Status)> SendCheckedAsync(HttpRequestMessage request, string errorPrefix,
-        CancellationToken ct)
+        CancellationToken ct, TimeSpan? timeout = null)
     {
         HttpResponseMessage response;
         byte[] bytes;
@@ -382,7 +387,7 @@ public abstract class BaseService
         {
             using (request)
             {
-                response = await SendRawAsync(request, RequestTimeout, ct).ConfigureAwait(false);
+                response = await SendRawAsync(request, timeout ?? RequestTimeout, ct).ConfigureAwait(false);
             }
             bytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
         }
@@ -422,7 +427,7 @@ public abstract class BaseService
     internal sealed record JsonWithHeaders(JsonNode Body, ResponseHeaders Headers, int Status);
 
     /// <summary>GETs <paramref name="url"/> and parses the JSON body, keeping the headers (e.g. for pagination).</summary>
-    internal async Task<JsonWithHeaders> GetJsonWithHeadersAsync(string url, string noun, CancellationToken ct)
+    internal async Task<JsonWithHeaders> GetJsonWithHeadersAsync(string url, string noun, CancellationToken ct, TimeSpan? timeout = null)
     {
         HttpRequestMessage request;
         try
@@ -434,13 +439,32 @@ public abstract class BaseService
         {
             throw new CoolhandException(noun + " request failed: " + DescribeError(e));
         }
-        var raw = await FetchWithHeadersAsync(request, noun + " request failed", ct).ConfigureAwait(false);
+        var raw = await FetchWithHeadersAsync(request, noun + " request failed", ct, timeout).ConfigureAwait(false);
         return new JsonWithHeaders(ParseJsonObject(raw.Text, noun), raw.Headers, raw.Status);
     }
 
     /// <summary>GETs and parses a JSON body.</summary>
-    internal async Task<JsonNode> GetJsonAsync(string url, string noun, CancellationToken ct) =>
-        (await GetJsonWithHeadersAsync(url, noun, ct).ConfigureAwait(false)).Body;
+    internal async Task<JsonNode> GetJsonAsync(string url, string noun, CancellationToken ct, TimeSpan? timeout = null) =>
+        (await GetJsonWithHeadersAsync(url, noun, ct, timeout).ConfigureAwait(false)).Body;
+
+    /// <summary>
+    /// Sends <paramref name="body"/> as JSON with <paramref name="method"/> and parses the JSON object or
+    /// array that comes back: the shared path for the throwing (non-<see cref="SendRequestAsync"/>) writes.
+    /// </summary>
+    internal async Task<JsonWithHeaders> SendJsonAsync(HttpMethod method, string url, JsonNode body, string noun, CancellationToken ct)
+    {
+        var raw = await SendJsonTextAsync(method, url, Json.Stringify(body), noun, ct).ConfigureAwait(false);
+        return new JsonWithHeaders(ParseJsonObject(raw.Text, noun), raw.Headers, raw.Status);
+    }
+
+    /// <summary><see cref="SendJsonAsync"/> for a body that is already serialized, returning the response unparsed.</summary>
+    internal Task<RawResponse> SendJsonTextAsync(HttpMethod method, string url, string body, string noun, CancellationToken ct)
+    {
+        var request = NewRequest(method, url);
+        request.Headers.TryAddWithoutValidation("Accept", "application/json");
+        request.Content = JsonBody(body);
+        return FetchWithHeadersAsync(request, noun + " request failed", ct);
+    }
 
     /// <summary>A record upserted by key, and whether the server created it (201) rather than updated it (200).</summary>
     internal sealed record Upserted(JsonNode Record, bool Created);
@@ -451,7 +475,7 @@ public abstract class BaseService
     /// </summary>
     internal Task<Upserted?> PutByKeyAsync(string? key, JsonObject body, string noun, CancellationToken ct)
     {
-        var url = ByKeyUrl(key, noun);
+        var url = ByKeyUrl(key, noun + " upsert");
         if (DryRun)
         {
             Log.Info("🚫 DRY RUN: Skipping " + noun.ToLowerInvariant() + " upsert for key \"" + key + "\"");
@@ -462,24 +486,28 @@ public abstract class BaseService
 
     private async Task<Upserted?> SendPutAsync(string url, JsonObject body, string noun, CancellationToken ct)
     {
-        var request = NewRequest(HttpMethod.Put, url);
-        request.Headers.TryAddWithoutValidation("Accept", "application/json");
-        request.Content = JsonBody(body);
-        var raw = await FetchWithHeadersAsync(request, noun + " request failed", ct).ConfigureAwait(false);
-        return new Upserted(ParseJsonObject(raw.Text, noun), raw.Status == 201);
+        var r = await SendJsonAsync(HttpMethod.Put, url, body, noun, ct).ConfigureAwait(false);
+        return new Upserted(r.Body, r.Status == 201);
     }
 
-    internal string ByKeyUrl(string? key, string noun)
+    /// <summary>
+    /// <c>&lt;endpoint&gt;/by_key/&lt;key&gt;</c> for the glob <c>by_key/*key</c> routes: each <c>/</c>-separated
+    /// segment percent-encoded on its own. Blank keys and empty, <c>.</c> or <c>..</c> segments are refused,
+    /// since URL resolution would retarget the request. <paramref name="context"/> prefixes the thrown
+    /// message, e.g. <c>Workload upsert</c>.
+    /// </summary>
+    /// <exception cref="ArgumentException">If <paramref name="key"/> can't be addressed this way.</exception>
+    internal string ByKeyUrl(string? key, string context)
     {
-        if (key is null) throw new ArgumentException(noun + " upsert: key must be a non-empty string");
+        if (key is null) throw new ArgumentException(context + ": key must be a non-empty string");
         var problem = EntityKeys.KeyProblem(key);
-        if (problem is not null) throw new ArgumentException(noun + " upsert: key " + problem + " (got: \"" + key + "\")");
+        if (problem is not null) throw new ArgumentException(context + ": key " + problem + " (got: \"" + key + "\")");
         var encoded = new StringBuilder();
         foreach (var segment in key.Split('/'))
         {
             if (segment is "." or "..")
             {
-                throw new ArgumentException(noun + " upsert: key must not contain \".\" or \"..\" path segments (got: \"" + key + "\")");
+                throw new ArgumentException(context + ": key must not contain \".\" or \"..\" path segments (got: \"" + key + "\")");
             }
             if (encoded.Length > 0) encoded.Append('/');
             encoded.Append(JsText.EncodeUriComponent(segment));
@@ -495,6 +523,24 @@ public abstract class BaseService
     {
         if (id is null || JsText.Trim(id).Length == 0 || id is "." or "..") throw new ArgumentException(errorMessage);
         return ApiEndpoint + "/" + JsText.EncodeUriComponent(id);
+    }
+
+    // ------------------------------------------------------------------ background work
+
+    /// <summary>
+    /// Starts <paramref name="work"/> on the thread pool without the caller's <see cref="ExecutionContext"/>, for
+    /// work shared with later callers or outliving this one, which would otherwise carry the first caller's
+    /// Activity and AsyncLocals (traces, declared context) into every request it sends.
+    /// </summary>
+    internal static Task RunDetached(Func<Task> work) => WithoutFlow(() => Task.Run(work));
+
+    /// <inheritdoc cref="RunDetached(Func{Task})"/>
+    internal static Task<T> RunDetached<T>(Func<Task<T>> work) => WithoutFlow(() => Task.Run(work));
+
+    private static TResult WithoutFlow<TResult>(Func<TResult> start)
+    {
+        if (ExecutionContext.IsFlowSuppressed()) return start();
+        using (ExecutionContext.SuppressFlow()) return start();
     }
 
     // ------------------------------------------------------------------ pagination
@@ -564,6 +610,9 @@ public abstract class BaseService
         var items = Items(r.Body, noun);
         return new Page<JsonNode>(items, PaginationFromHeaders(r.Headers, items.Count, page, per));
     }
+
+    /// <summary>A warning with the SDK's prefix and the key masked, unless silent.</summary>
+    internal void WarnUnlessSilent(string message) => Log.WarnUnlessSilent("[coolhand-csharp] ⚠️ " + Mask(message));
 
     /// <summary>Logs a separator line (when not silent).</summary>
     internal void LogSeparator() => Log.Info(new string('═', 60));
