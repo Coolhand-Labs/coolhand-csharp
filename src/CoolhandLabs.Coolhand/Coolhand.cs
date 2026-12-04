@@ -403,7 +403,8 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Whether an experiment, and each of its fingerprints, should still run; works with the ingest key and is
-    /// cached per key for 60 seconds. Null for an unknown key, any error or a timeout. Never throws, except
+    /// cached per key for 60 seconds, and a successful register or update through this client clears the cached answer
+    /// for that key. Null for an unknown key, any error or a timeout. Never throws, except
     /// <see cref="OperationCanceledException"/> when <paramref name="ct"/> is cancelled (the shared request goes on).
     /// </summary>
     public Task<ExperimentStatusInfo?> ExperimentStatusAsync(string key, CancellationToken ct = default) =>

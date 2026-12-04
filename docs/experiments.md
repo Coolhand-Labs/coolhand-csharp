@@ -43,7 +43,7 @@ if (experiment is not null)   // null on a dry run
 | `GetExperimentAsync(id)` | `GET /api/v2/experiments/{id}` | Adds `Result` (the last evaluation) and `Revisions`. |
 | `GetExperimentByKeyAsync(key)` | `GET /api/v2/experiments/by_key/{key}` | Each `/`-separated part of the key is percent-encoded on its own (`a#b/c` → `a%23b/c`). A key with an empty, `.` or `..` part (`a/`, `a//b`, `a/../b`) can't be put in that path, so it is refused with `ArgumentException` before sending. With the ingest key the server answers only for a Squishling experiment, with just its status fields (the rest null, `Arms` empty): use `ExperimentStatusAsync` instead. |
 | `RegisterExperimentAsync(params)` | `POST /api/v2/experiments` | 2-10 arms, exactly one `champion`. Timestamps are sent as ISO-8601 UTC. |
-| `UpdateExperimentAsync(id, params)` | `PATCH /api/v2/experiments/{id}` | `Name`, `Hypothesis`, `PrimaryMetric`, `EvaluateAt`, or `Status` `concluded`/`cancelled`. Only the fields given are sent. An ended test can't be reopened. |
+| `UpdateExperimentAsync(id, params)` | `PATCH /api/v2/experiments/{id}` | `Name`, `Hypothesis`, `PrimaryMetric`, `EvaluateAt`, or `Status` `concluded`/`cancelled`. Only the fields given are sent; setting none throws `ArgumentException`. An ended test can't be reopened. |
 
 Each returns an `Experiment` (`Id`, `Key`, `Name`, `Status`, `Arms`, ...; `Raw` holds the full JSON).
 Enum fields are the wire strings. Every method throws `CoolhandHttpException` with `StatusCode` on a
@@ -103,7 +103,9 @@ experiments Squishling reported. It returns `null` for an unknown key, an unusab
 a timeout, and never throws (cancelling your `CancellationToken` still throws
 `OperationCanceledException`). It gives up after 5 seconds (or `RequestTimeout`, if lower). Each
 answer is cached per key for 60 seconds (the server's `Cache-Control: max-age`); a 404, timeout or
-other failure for 5 seconds. Concurrent calls for one key share a request.
+other failure for 5 seconds. Concurrent calls for one key share a request. A successful
+`RegisterExperimentAsync` or `UpdateExperimentAsync` on the same service drops the cached answer for
+that experiment's key.
 
 ## Experiment tags on captured logs
 

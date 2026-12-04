@@ -187,6 +187,10 @@ public class ExperimentServiceTests
             _ = service.RegisterExperimentAsync(new RegisterExperimentParams("k", "n", DateTimeOffset.UtcNow, arms));
         });
         Assert.ThrowsAny<ArgumentException>(() => { _ = service.UpdateExperimentAsync("exp_1", null!); });
+        Assert.Contains("at least one field",
+            Assert.Throws<ArgumentException>(() => { _ = service.UpdateExperimentAsync("exp_1", new UpdateExperimentParams()); }).Message);
+        var dryRun = new ExperimentService(Config(api, dryRun: true));
+        Assert.Throws<ArgumentException>(() => { _ = dryRun.UpdateExperimentAsync("exp_1", new UpdateExperimentParams()); });
         Assert.Empty(api.Requests);
     }
 
@@ -322,6 +326,40 @@ public class ExperimentServiceTests
         var started = DateTime.UtcNow;
         Assert.Null(await service.ExperimentStatusAsync("k"));
         Assert.InRange(DateTime.UtcNow - started, TimeSpan.FromMilliseconds(150), TimeSpan.FromSeconds(4));
+    }
+
+    [Fact]
+    public async Task AWriteDropsTheCachedStatusForItsKey()
+    {
+        var running = IngestStatus.Replace("TicketTriage#call/haiku", "checkout-copy", StringComparison.Ordinal);
+        var concluded = Detail.Replace("\"status\":\"running\",\"primary_metric\"", "\"status\":\"concluded\",\"primary_metric\"", StringComparison.Ordinal);
+        var answers = new Queue<(int, string)>(new[] { (200, running), (200, concluded), (200, concluded), (201, Detail), (200, running) });
+        var api = new FakeHandler { Responder = (_, _) => { var (code, json) = answers.Dequeue(); return FakeHandler.Json(code, json); } };
+        var service = new ExperimentService(Config(api));
+
+        Assert.Equal("running", (await service.ExperimentStatusAsync("checkout-copy"))!.Status);
+        await service.UpdateExperimentAsync("exp_1", new UpdateExperimentParams { Status = "concluded" });
+        Assert.Equal("concluded", (await service.ExperimentStatusAsync("checkout-copy"))!.Status);
+        await service.RegisterExperimentAsync(new RegisterExperimentParams("checkout-copy", "n", DateTimeOffset.UtcNow, Array.Empty<RegisterExperimentArm>()));
+        Assert.Equal("running", (await service.ExperimentStatusAsync("checkout-copy"))!.Status);
+        Assert.Equal(5, api.Requests.Count);
+    }
+
+    [Fact]
+    public async Task AFailedWriteKeepsTheCachedStatus()
+    {
+        var running = IngestStatus.Replace("TicketTriage#call/haiku", "checkout-copy", StringComparison.Ordinal);
+        var api = Answer(200, running);
+        var service = new ExperimentService(Config(api));
+        Assert.Equal("running", (await service.ExperimentStatusAsync("checkout-copy"))!.Status);
+
+        api.Responder = (_, _) => FakeHandler.Json(422, "{\"errors\":{\"status\":[\"cannot reopen\"]}}");
+        await Assert.ThrowsAsync<CoolhandHttpException>(() => service.UpdateExperimentAsync("exp_1", new UpdateExperimentParams { Status = "running" }));
+        await Assert.ThrowsAsync<CoolhandHttpException>(() =>
+            service.RegisterExperimentAsync(new RegisterExperimentParams("checkout-copy", "n", DateTimeOffset.UtcNow, Array.Empty<RegisterExperimentArm>())));
+
+        Assert.Equal("running", (await service.ExperimentStatusAsync("checkout-copy"))!.Status);
+        Assert.Equal(3, api.Requests.Count);
     }
 
     [Fact]

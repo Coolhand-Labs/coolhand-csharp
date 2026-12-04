@@ -313,7 +313,7 @@ public sealed class ExperimentService : BaseService
     /// <c>Status</c> <c>concluded</c> or <c>cancelled</c> (private API key). Only the fields given are sent.
     /// Null on a dry run, which sends nothing.
     /// </summary>
-    /// <exception cref="ArgumentException">If <paramref name="id"/> is blank or a dot-segment (checked on a dry run too).</exception>
+    /// <exception cref="ArgumentException">If <paramref name="id"/> is blank or a dot-segment, or <paramref name="parameters"/> sets no field (checked on a dry run too).</exception>
     /// <exception cref="ArgumentNullException">If <paramref name="parameters"/> is null.</exception>
     /// <exception cref="CoolhandHttpException">422 for reopening an ended test or an invalid field; 404 for an unknown id.</exception>
     public Task<Experiment?> UpdateExperimentAsync(string id, UpdateExperimentParams parameters, CancellationToken ct = default)
@@ -326,6 +326,8 @@ public sealed class ExperimentService : BaseService
         if (parameters.PrimaryMetric is not null) body["primary_metric"] = parameters.PrimaryMetric;
         if (parameters.EvaluateAt is not null) body["evaluate_at"] = ToTimestampParam(parameters.EvaluateAt);
         if (parameters.Status is not null) body["status"] = parameters.Status;
+        // The server answers an empty experiment object with a 400, not a 422 naming a field.
+        if (body.Count == 0) throw new ArgumentException("updateExperiment: parameters must set at least one field");
         if (DryRun)
         {
             Log.Info("🚫 DRY RUN: Skipping updateExperiment for experiment " + id);
@@ -334,15 +336,24 @@ public sealed class ExperimentService : BaseService
         return SendExperimentAsync(HttpMethod.Patch, url, body, ct);
     }
 
-    private async Task<Experiment?> SendExperimentAsync(HttpMethod method, string url, JsonObject experiment, CancellationToken ct) =>
-        Experiment.FromJson((await SendJsonAsync(method, url, new JsonObject { ["experiment"] = experiment }, "Experiment", ct).ConfigureAwait(false)).Body);
+    private async Task<Experiment?> SendExperimentAsync(HttpMethod method, string url, JsonObject experiment, CancellationToken ct)
+    {
+        var sent = Experiment.FromJson((await SendJsonAsync(method, url, new JsonObject { ["experiment"] = experiment }, "Experiment", ct).ConfigureAwait(false)).Body);
+        // A write from this process must not be answered from a status read cached before it.
+        if (sent.Key is { } key)
+        {
+            lock (_statusLock) _statusCache.Remove(key);
+        }
+        return sent;
+    }
 
     /// <summary>
     /// Whether an experiment, and each of its fingerprints, should still run
     /// (<c>GET /api/v2/experiments/by_key/{key}</c>). Works with the ingest key, which reads only experiments
     /// Squishling reported, as well as the private key. Each answer is cached per key for 60 seconds (a 404 or
     /// failure for 5), and concurrent calls for one key share a request, which gives up after 5 seconds (or
-    /// the request timeout, if lower).
+    /// the request timeout, if lower). A successful register or update through this service clears the cached
+    /// answer for that key.
     /// </summary>
     /// <returns>The status, or null for an unknown key, an unusable key, any error or a timeout. Never throws,
     /// except <see cref="OperationCanceledException"/> when <paramref name="ct"/> is cancelled (the shared request goes on).</returns>

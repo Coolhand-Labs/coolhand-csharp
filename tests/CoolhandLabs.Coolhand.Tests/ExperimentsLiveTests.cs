@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
+using CoolhandLabs.Internal;
 using CoolhandLabs.Models;
 using CoolhandLabs.Services;
 using CoolhandLabs.Tests.Support;
@@ -23,7 +24,7 @@ public class ExperimentsLiveTests
 
     private static string FreshKey() => "CsharpLive#call/run_" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + "_" + Hex(3);
 
-    private static string Iso(DateTimeOffset t) => t.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
+    private static string Iso(DateTimeOffset t) => JsText.IsoTimestamp(t);
 
     private static JsonObject Registration(string key, string fingerprint) => new()
     {
