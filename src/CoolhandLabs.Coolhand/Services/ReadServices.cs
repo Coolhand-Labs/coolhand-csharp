@@ -180,10 +180,7 @@ public sealed class HelpCenterDocsService : BaseService
     public HelpCenterDocsService() : this(new ServiceConfig()) { }
 
     /// <summary>Creates the service.</summary>
-    public HelpCenterDocsService(ServiceConfig config) : base(WithEnvKey(config), "/api/v2/public_content", allowAnonymous: true) { }
-
-    private static ServiceConfig WithEnvKey(ServiceConfig config) =>
-        config with { ApiKey = config.ApiKey ?? Environment.GetEnvironmentVariable("COOLHAND_API_KEY") ?? "" };
+    public HelpCenterDocsService(ServiceConfig config) : base(WithEnvKeyFallback(config), "/api/v2/public_content", allowAnonymous: true) { }
 
     /// <summary>Searches help articles; with a <c>Category</c>, within that section.</summary>
     public Task<Page<JsonNode>> SearchHelpArticlesAsync(SearchHelpArticlesParams? parameters = null, CancellationToken ct = default)
@@ -211,4 +208,70 @@ public sealed class HelpCenterDocsService : BaseService
     /// <summary>The help center sections; a section's <c>slug</c> is the <c>Category</c> filter.</summary>
     public async Task<IReadOnlyList<JsonNode>> ListHelpCategoriesAsync(CancellationToken ct = default) =>
         Items(await GetJsonAsync(ApiEndpoint + "/categories", "Help center", ct).ConfigureAwait(false), "Help center");
+}
+
+/// <summary>
+/// The public model and pricing catalog (<c>/api/v2/inference_apis</c>): readable with no API key, but anonymous
+/// callers are limited to 1 request per minute per IP (429 beyond that). Only a private API key (the config's, else
+/// <c>COOLHAND_API_KEY</c>) lifts the limit; a public key does not. Pass an empty key to stay anonymous. The whole
+/// catalog comes back in one call, so cache the result.
+/// </summary>
+public sealed class ModelCatalogService : BaseService
+{
+    /// <summary>Anonymous unless <c>COOLHAND_API_KEY</c> is set.</summary>
+    public ModelCatalogService() : this(new ServiceConfig()) { }
+
+    /// <summary>Creates the service.</summary>
+    public ModelCatalogService(ServiceConfig config) : base(WithEnvKeyFallback(config), "/api/v2/inference_apis", allowAnonymous: true) { }
+
+    /// <summary>Searches the catalog; the response is one unpaginated array of models with their prices.</summary>
+    /// <exception cref="ArgumentException">For a blank predicate name or a list-valued predicate, before any request.</exception>
+    public Task<IReadOnlyList<JsonNode>> SearchModelsAsync(SearchModelsParams? parameters = null, CancellationToken ct = default) =>
+        SearchModelsCoreAsync(BuildSearchUrl(parameters ?? new SearchModelsParams()), ct);
+
+    private async Task<IReadOnlyList<JsonNode>> SearchModelsCoreAsync(string url, CancellationToken ct) =>
+        Items(await GetJsonAsync(url, "Model catalog", ct).ConfigureAwait(false), "Model catalog");
+
+    private string BuildSearchUrl(SearchModelsParams p)
+    {
+        var q = new Query();
+        if (p.Predicates is not null)
+        {
+            foreach (var pair in p.Predicates)
+            {
+                var name = JsText.Trim(pair.Key ?? "");
+                if (name.Length == 0) throw new ArgumentException("searchModels: a predicate name must be a non-empty string");
+                if (pair.Value is not string && pair.Value is System.Collections.IEnumerable)
+                    throw new ArgumentException($"searchModels: predicate '{name}' must be a single value, not a list");
+                q.Set("q[" + name + "]", pair.Value is string text ? Present(text) : pair.Value);
+            }
+        }
+        return q.Set("q[source_api_eq]", Present(p.SourceApi))
+            .Set("q[provider_eq]", Present(p.Provider))
+            .Set("q[model_cont]", Present(p.Model))
+            .Set("q[model_type_eq]", Present(p.ModelType))
+            .Set("q[s]", Present(p.Sort))
+            .Set("capability", Joined(p.Capability))
+            .Set("input_modality", Joined(p.InputModality))
+            .Set("output_modality", Joined(p.OutputModality))
+            .Set("available_for_bakeoff", p.AvailableForBakeoff)
+            .Set("include_deprecated", p.IncludeDeprecated)
+            .AppendTo(ApiEndpoint);
+    }
+
+    /// <summary>One model by slug, with its full record: batch and reasoning prices, pricing tiers, edge and downstep models, and history.</summary>
+    public Task<JsonNode> GetModelAsync(string slug, CancellationToken ct = default) =>
+        GetJsonAsync(BuildResourceUrl(slug, "getModel: slug must be a non-empty string"), "Model catalog", ct);
+
+    private static string? Present(string? value)
+    {
+        var text = value is null ? null : JsText.Trim(value);
+        return string.IsNullOrEmpty(text) ? null : text;
+    }
+
+    private static string? Joined(IReadOnlyList<string>? values)
+    {
+        var present = values?.Select(Present).Where(v => v is not null).ToList();
+        return present is null || present.Count == 0 ? null : string.Join(",", present);
+    }
 }
