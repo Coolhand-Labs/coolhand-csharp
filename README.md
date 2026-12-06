@@ -147,6 +147,7 @@ var workloads = await coolhand.SearchWorkloadsAsync(new SearchWorkloadsParams
 {
     Metrics = new MetricsWindow { IncludeMetrics = true, DaysBack = 30 },
 });
+var workload = await coolhand.GetWorkloadAsync(workloads.Items[0]["id"]!.GetValue<string>()); // one by hashid
 ```
 
 See [docs/template-search.md](docs/template-search.md), [docs/step-templates.md](docs/step-templates.md)

@@ -87,6 +87,7 @@ public class CoolhandTests
         await c.ListClientFilesAsync();
         await c.SearchHelpArticlesAsync();
         await c.GetTemplateAsync("t");
+        await c.GetWorkloadAsync("w");
         await c.GetFeedbackAsync("f");
         await c.GetLogContentAsync("l");
         await c.GetStepTemplateAsync(1);
@@ -95,7 +96,7 @@ public class CoolhandTests
         Assert.Equal(new[]
         {
             "/api/v2/llm_request_logs", "/api/v2/llm_request_templates", "/api/v2/workloads", "/api/v2/step_templates", "/api/v2/llm_references",
-            "/api/v2/client_files", "/api/v2/public_content", "/api/v2/llm_request_templates/t", "/api/v2/llm_request_log_feedbacks/f",
+            "/api/v2/client_files", "/api/v2/public_content", "/api/v2/llm_request_templates/t", "/api/v2/workloads/w", "/api/v2/llm_request_log_feedbacks/f",
             "/api/v2/llm_request_logs/l", "/api/v2/step_templates/1", "/api/v2/public_content/s", "/api/v2/optimizations/o/feedback_links",
         }, coolhand.Api.Requests.Select(r => r.Uri.AbsolutePath));
         Assert.All(coolhand.Api.Requests, r => Assert.Equal("ch_test_key", r.Header("x-api-key")));
