@@ -22,7 +22,9 @@ green CI run.
 
 The tests never touch the network, except one loopback round trip through `HttpListener`
 (`RealSocketTests`). `tests/.../Support/Fakes.cs` has `FakeHandler`, an in-process stand-in for both
-the LLM provider and the Coolhand API, and the tests assert the JSON actually posted.
+the LLM provider and the Coolhand API, and the tests assert the JSON actually posted. Tests marked `[LiveFact]`
+(`tests/.../Support/LiveFactAttribute.cs`) call a real server and are skipped unless `COOLHAND_LIVE_BASE_URL` and
+`COOLHAND_LIVE_API_KEY` (a private key) are both set; run them against a scratch server, never production.
 
 ## Pull requests
 
