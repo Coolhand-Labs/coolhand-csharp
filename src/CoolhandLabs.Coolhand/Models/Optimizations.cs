@@ -237,6 +237,6 @@ internal static class OptimizationJson
 
     public static IReadOnlyList<string>? Strings(JsonNode node, string key) =>
         node is JsonObject o && o[key] is JsonArray array
-            ? array.Select(item => Json.AsString(item) ?? "").ToList()
+            ? array.Select(Json.AsString).OfType<string>().ToList()
             : null;
 }

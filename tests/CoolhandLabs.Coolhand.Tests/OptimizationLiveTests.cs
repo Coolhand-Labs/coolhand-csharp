@@ -38,11 +38,18 @@ public class OptimizationLiveTests
             Assert.False(string.IsNullOrEmpty(item.Id));
             Assert.False(string.IsNullOrEmpty(item.Title));
             Assert.False(string.IsNullOrEmpty(item.CreatedAt));
+            // Lifecycle fields are omitted, never null, when they do not apply.
+            if (item.Status != "completed")
+            {
+                Assert.Null(item.CompletionSource);
+                Assert.Null(item.CompletedAt);
+            }
+            if (item.Status != "dismissed") Assert.Null(item.DismissedAt);
         }
+        var ex = await Assert.ThrowsAsync<CoolhandHttpException>(() => service.GetOptimizationAsync("does-not-exist"));
+        Assert.Equal(404, ex.StatusCode);
         if (page.Items.Count == 0) return;
         var detail = await service.GetOptimizationAsync(page.Items[0].Id);
         Assert.Equal(page.Items[0].Id, detail.Id);
-        var ex = await Assert.ThrowsAsync<CoolhandHttpException>(() => service.GetOptimizationAsync("does-not-exist"));
-        Assert.Equal(404, ex.StatusCode);
     }
 }

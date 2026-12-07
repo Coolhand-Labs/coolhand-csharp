@@ -195,6 +195,34 @@ public class OptimizationTests
     }
 
     [Fact]
+    public async Task GetKeepsTheLifecycleFieldsWarningsAndRawOnTheDetail()
+    {
+        var extra = "\"status\":\"completed\",\"completion_source\":\"fixed_by_client\",\"completed_at\":\"2026-12-04T08:00:00Z\","
+                    + "\"warnings\":[{\"kind\":\"pr_closed_unmerged\",\"message\":\"closed\",\"created_at\":\"2026-12-03T00:00:00Z\","
+                    + "\"pr_url\":\"https://g.test/1\"}],\"agent_instructions\":\"# Do this\"";
+        var json = Obj().Replace("\"status\":\"proposed\",", "");
+        json = json.Substring(0, json.Length - 1) + "," + extra + "}";
+        var detail = await new OptimizationService(Config(Responding(200, json))).GetOptimizationAsync("opt1");
+
+        Assert.Equal("fixed_by_client", detail.CompletionSource);
+        Assert.Equal("2026-12-04T08:00:00Z", detail.CompletedAt);
+        Assert.Null(detail.DismissedAt);
+        Assert.Equal("https://g.test/1", detail.Warnings!.Single().PrUrl);
+        Assert.Equal("# Do this", detail.AgentInstructions);
+        Assert.Equal("fixed_by_client", detail.Raw!["completion_source"]!.GetValue<string>());
+        Assert.NotNull(detail.Raw!["agent_instructions"]);
+    }
+
+    [Fact]
+    public async Task NonStringFeedbackIdsAreDroppedRatherThanBecomingEmptyStrings()
+    {
+        var extra = "\"warnings\":[{\"kind\":\"cross_workload_link\",\"message\":\"m\",\"created_at\":\"2026-12-02T00:00:00Z\","
+                    + "\"feedback_ids\":[\"f1\",7,null]}]";
+        var o = (await new OptimizationService(Config(Responding(200, "[" + Obj(extra) + "]"))).ListOptimizationsAsync()).Items[0];
+        Assert.Equal(new[] { "f1" }, o.Warnings!.Single().FeedbackIds);
+    }
+
+    [Fact]
     public async Task ListItemsNeverCarryAgentInstructions()
     {
         var o = (await new OptimizationService(Config(Responding(200, "[" + Obj() + "]"))).ListOptimizationsAsync()).Items[0];
