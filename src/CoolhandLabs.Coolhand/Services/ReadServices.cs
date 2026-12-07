@@ -141,6 +141,51 @@ public sealed class WorkloadService : BaseService
     }
 }
 
+/// <summary>
+/// Read access to the client's optimizations: Coolhand's recommendations for cheaper, faster or better prompts and
+/// workflows (<c>/api/v2/optimizations</c>). Private API key only; linking feedback is <see cref="OptimizationFeedbackLinkService"/>.
+/// </summary>
+public sealed class OptimizationService : BaseService
+{
+    /// <summary>Creates the service.</summary>
+    public OptimizationService(ServiceConfig config) : base(config, "/api/v2/optimizations") { }
+
+    /// <summary>
+    /// Lists the client's optimizations, highest impact first unless <see cref="ListOptimizationsParams.SortBy"/> says otherwise.
+    /// </summary>
+    /// <exception cref="CoolhandHttpException">
+    /// <c>401</c> for a missing, invalid or public key; <c>404</c> when an id filter is not this client's; <c>422</c> for an invalid
+    /// <c>SortBy</c>, <c>Status</c>, <c>OptimizationType</c>, <c>Category</c> or <c>DaysBack</c>; <c>504</c> when the query timed out (retryable).
+    /// </exception>
+    public async Task<Page<Optimization>> ListOptimizationsAsync(ListOptimizationsParams? parameters = null, CancellationToken ct = default)
+    {
+        var p = parameters ?? new ListOptimizationsParams();
+        var q = new Query()
+            .Set("status", p.Status)
+            .Set("optimization_type", p.OptimizationType)
+            .Set("category", p.Category)
+            .Set("template_id", p.TemplateId)
+            .Set("workload_id", p.WorkloadId)
+            .Set("optimization_id", p.OptimizationId)
+            .Set("search", p.Search)
+            .Set("days_back", p.DaysBack)
+            .Set("sort_by", p.SortBy)
+            .Set("page", p.Page)
+            .Set("per", p.Per);
+        var page = await ListPageAsync(q.AppendTo(ApiEndpoint), "Optimization", p.Page, p.Per, ct).ConfigureAwait(false);
+        return new Page<Optimization>(page.Items.Select(Optimization.FromJson).ToList(), page.Pagination);
+    }
+
+    /// <summary>One optimization by hashid, plus <c>AgentInstructions</c> while it is <c>proposed</c>.</summary>
+    /// <exception cref="ArgumentException">If <paramref name="id"/> is blank, <c>.</c> or <c>..</c>.</exception>
+    /// <exception cref="CoolhandHttpException"><c>401</c> for a missing, invalid or public key; <c>404</c> for an unknown id or another client's.</exception>
+    public Task<OptimizationDetail> GetOptimizationAsync(string id, CancellationToken ct = default) =>
+        GetOptimizationCoreAsync(BuildResourceUrl(id, "getOptimization: id must be a non-empty string"), ct);
+
+    private async Task<OptimizationDetail> GetOptimizationCoreAsync(string url, CancellationToken ct) =>
+        OptimizationDetail.FromJson(await GetJsonAsync(url, "Optimization", ct).ConfigureAwait(false));
+}
+
 /// <summary>Files referenced in captured sessions (<c>/api/v2/llm_references</c>), last 90 days.</summary>
 public sealed class LlmReferenceService : BaseService
 {
