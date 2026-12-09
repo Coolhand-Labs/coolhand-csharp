@@ -8,6 +8,25 @@ public static class JsonAssert
 {
     public static void Equivalent(JsonNode? expected, JsonNode? actual) => Compare(Reparse(expected), Reparse(actual), "$");
 
+    /// <summary><see cref="Equivalent"/>, reading a property whose value is null the same as one that is absent.</summary>
+    public static void EquivalentIgnoringNulls(JsonNode? expected, JsonNode? actual) =>
+        Compare(DropNulls(Reparse(expected)), DropNulls(Reparse(actual)), "$");
+
+    private static JsonNode? DropNulls(JsonNode? node)
+    {
+        switch (node)
+        {
+            case JsonObject obj:
+                foreach (var key in obj.Where(p => p.Value is null).Select(p => p.Key).ToList()) obj.Remove(key);
+                foreach (var (_, value) in obj) DropNulls(value);
+                break;
+            case JsonArray arr:
+                foreach (var item in arr) DropNulls(item);
+                break;
+        }
+        return node;
+    }
+
     // Serializer-built nodes hold CLR values (a double is not readable as decimal); parsed ones hold JSON text.
     private static JsonNode? Reparse(JsonNode? node) => node is null ? null : JsonNode.Parse(node.ToJsonString());
 

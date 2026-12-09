@@ -1,13 +1,14 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
 
 namespace CoolhandLabs.Internal;
 
 /// <summary>JSON parsing and serialization with <c>JSON.parse</c>/<c>JSON.stringify</c>-like behaviour.</summary>
 internal static class Json
 {
-    private const int MaxDepth = 1024;
+    internal const int MaxDepth = 1024;
 
     private static readonly JsonDocumentOptions DocumentOptions = new() { MaxDepth = MaxDepth };
 
@@ -63,7 +64,7 @@ internal static class Json
     public static string Pretty(JsonNode? node) => node is null ? "null" : node.ToJsonString(Indented);
 
     /// <summary>Binds <paramref name="node"/> to a <c>[JsonPropertyName]</c> record; throws <see cref="JsonException"/> on a shape mismatch.</summary>
-    public static T? ToRecord<T>(JsonNode node) => node.Deserialize<T>(Compact);
+    public static T? ToRecord<T>(JsonNode node, JsonTypeInfo<T> typeInfo) => node.Deserialize(typeInfo);
 
     /// <summary>A string property, or the text of a scalar property, or null.</summary>
     public static string? Text(JsonNode? node, string key)

@@ -91,6 +91,16 @@ public class ExperimentServiceTests
     }
 
     [Fact]
+    public async Task ListDropsNullRowsAndLeavesThemOutOfTheEstimatedTotals()
+    {
+        var page = await Service(Answer("""[null, {"id": "x", "status": "running"}]"""))
+            .ListExperimentsAsync(new ListExperimentsParams { Per = 2 });
+        var only = Assert.Single(page.Items);
+        Assert.Equal("x", only.Id);
+        Assert.Equal(new Pagination(1, 2, 1, 1, false, false), page.Pagination);
+    }
+
+    [Fact]
     public async Task ListBindsSummariesAndToleratesValuesTheDefinitionDoesNotList()
     {
         var row = EvaluatedWith(b =>
@@ -193,7 +203,90 @@ public class ExperimentServiceTests
         Assert.Null(detail.Result.Metrics);
         Assert.Null(detail.Result.AdditionalProperties);
         Assert.Null(detail.EvaluatedAt);
-        JsonAssert.Equivalent(new JsonObject(), JsonSerializer.SerializeToNode(detail.Result));
+        JsonAssert.EquivalentIgnoringNulls(new JsonObject(), JsonSerializer.SerializeToNode(detail.Result));
+    }
+
+    [Fact]
+    public async Task OptionalKeysTheServerLeavesOutReadAsTheDocumentedDefaults()
+    {
+        var row = Assert.Single((await Service(Answer("""[{"id": "minimal"}]""")).ListExperimentsAsync()).Items);
+        Assert.Equal("minimal", row.Id);
+        Assert.Null(row.Key);
+        Assert.Null(row.Kind);
+        Assert.Null(row.Hypothesis);
+        Assert.Empty(row.Arms);
+        Assert.Null(row.AdditionalProperties);
+
+        var detail = await Service(Answer("""{"id": "minimal", "arms": [{"key": "champion"}]}""")).GetExperimentAsync("minimal");
+        Assert.Null(detail.Hypothesis);
+        Assert.Null(detail.Result.Window);
+        Assert.Null(detail.Result.Metrics);
+        Assert.Empty(detail.Revisions);
+        var arm = Assert.Single(detail.Arms);
+        Assert.Equal("champion", arm.Key);
+        Assert.Null(arm.Name);
+        Assert.Null(arm.Declared);
+    }
+
+    [Fact]
+    public async Task NullReadsTheSameAsAbsent()
+    {
+        var detail = await Service(Answer("""
+            {"id": "x", "result": null, "arms": null, "revisions": null, "hypothesis": null}
+            """)).GetExperimentAsync("x");
+        Assert.Equal(new ExperimentResult(), detail.Result);
+        Assert.Empty(detail.Arms);
+        Assert.Empty(detail.Revisions);
+        Assert.Null(detail.Hypothesis);
+
+        var row = Assert.Single((await Service(Answer("""[{"id": "x", "arms": null}]""")).ListExperimentsAsync()).Items);
+        Assert.Empty(row.Arms);
+    }
+
+    [Fact]
+    public async Task NullsInsideRequiredParentsAreNormalised()
+    {
+        var body = EvaluatedWith(b =>
+        {
+            b["arms"]!.AsArray().Insert(0, null);
+            b["revisions"] = new JsonArray(null, new JsonObject { ["fingerprint"] = "9c8b7a" });
+            var result = b["result"]!.AsObject();
+            result["window"] = new JsonObject { ["from"] = null };
+            var metrics = result["metrics"]!.AsObject();
+            metrics["cost"] = null;
+            metrics.Remove("latency");
+            metrics["feedback"]!["champion"] = null;
+        });
+        var detail = await Service(Answer(body.ToJsonString())).GetExperimentAsync("x");
+
+        Assert.Equal(new[] { "champion", "challenger" }, detail.Arms.Select(a => a.Key));
+        Assert.Equal("9c8b7a", Assert.Single(detail.Revisions).Fingerprint);
+        Assert.Equal("", detail.Result.Window!.From);
+        Assert.Equal("", detail.Result.Window.To);
+        var metrics = detail.Result.Metrics!;
+        Assert.Empty(metrics.Cost);
+        Assert.Empty(metrics.Latency);
+        Assert.Equal("challenger", Assert.Single(metrics.Feedback).Key);
+    }
+
+    [Fact]
+    public async Task ExtrasOnArmsRevisionsAndTheWindowReachTheCaller()
+    {
+        var body = EvaluatedWith(b =>
+        {
+            b["arms"]![1]!["weight"] = 0.5;
+            b["arms"]![1]!["declared"]!["experiment"]!["revision"] = "9c8b7a";
+            b["result"]!["window"]!["timezone"] = "UTC";
+            b["revisions"] = JsonNode.Parse("""[{"fingerprint": "9c8b7a", "status": "running", "label": "haiku"}]""");
+        });
+        var detail = await Service(Answer(body.ToJsonString())).GetExperimentAsync("x");
+
+        Assert.Equal(0.5, detail.Arms[1].AdditionalProperties!["weight"].GetDouble());
+        Assert.Equal("9c8b7a", detail.Arms[1].Declared!.Experiment!.AdditionalProperties!["revision"].GetString());
+        Assert.Equal("UTC", detail.Result.Window!.AdditionalProperties!["timezone"].GetString());
+        Assert.Equal("haiku", Assert.Single(detail.Revisions).AdditionalProperties!["label"].GetString());
+        Assert.Null(detail.Arms[0].AdditionalProperties);
+        JsonAssert.EquivalentIgnoringNulls(body, JsonSerializer.SerializeToNode(detail));
     }
 
     [Fact]
@@ -252,6 +345,15 @@ public class ExperimentServiceTests
     }
 
     [Fact]
+    public void GetRejectsANullIdBeforeAnyRequest()
+    {
+        var api = new FakeHandler();
+        var e = Assert.Throws<ArgumentException>(() => { _ = Service(api).GetExperimentAsync(null!); });
+        Assert.Equal("getExperiment: id must be a non-empty string", e.Message);
+        Assert.Empty(api.Requests);
+    }
+
+    [Fact]
     public async Task GetEncodesTheId()
     {
         var api = Answer(Evaluated);
@@ -287,6 +389,26 @@ public class ExperimentServiceTests
 
         await Assert.ThrowsAsync<CoolhandException>(() => Service(Answer("{\"id\":\"x\"}")).ListExperimentsAsync());
         await Assert.ThrowsAsync<CoolhandException>(() => Service(Answer("[1]")).ListExperimentsAsync());
+
+        var fractionalCount = Answer(EvaluatedWith(b => b["result"]!["metrics"]!["cost"]!["champion"]!["n"] = 1.5).ToJsonString());
+        var fractional = await Assert.ThrowsAsync<CoolhandException>(() => Service(fractionalCount).GetExperimentAsync("x"));
+        Assert.StartsWith("Experiment response did not match the expected shape", fractional.Message);
+    }
+
+    [Fact]
+    public async Task OneMalformedRowFailsTheWholePage()
+    {
+        var good = EvaluatedWith(b => b.Remove("result"));
+        var bad = EvaluatedWith(b =>
+        {
+            b.Remove("result");
+            b["id"] = "bad";
+            b["arms"] = "two";
+        });
+        var api = Answer(new JsonArray(good.DeepClone(), bad, good.DeepClone()).ToJsonString());
+        var e = await Assert.ThrowsAsync<CoolhandException>(() => Service(api).ListExperimentsAsync());
+        Assert.IsNotType<CoolhandHttpException>(e);
+        Assert.StartsWith("Experiment response did not match the expected shape", e.Message);
     }
 
     [Fact]

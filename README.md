@@ -166,7 +166,7 @@ See [docs/help-center.md](docs/help-center.md).
 
 ```csharp
 var experiments = await coolhand.ListExperimentsAsync(new ListExperimentsParams { Status = "running" });
-var experiment = await coolhand.GetExperimentAsync(experiments.Items[0].Id);   // Result.Metrics is null until evaluated
+var experiment = await coolhand.GetExperimentAsync(experiments.Items[0].Id!);   // Result.Metrics is null until evaluated
 ```
 
 See [docs/experiments.md](docs/experiments.md).
@@ -254,8 +254,9 @@ Pass it as `PatternsFile`. The rules (`domains`, `paths`, `requiresPathMatch`, `
 Write methods (`LogRequestAsync`, `CreateFeedbackAsync`, `UploadClientFileAsync`) never throw for
 API or network failures; they return `null` and log the error. Read and admin methods throw
 `CoolhandHttpException` (with `StatusCode`) on a non-2xx response and `CoolhandException` on network
-failures, redirects and non-JSON bodies. Invalid arguments throw `ArgumentException` before any
-request. Cancelling a `CancellationToken` you passed always throws `OperationCanceledException`.
+failures, redirects and non-JSON bodies. Typed reads (`ListExperimentsAsync`, `GetExperimentAsync`)
+also throw `CoolhandException` ("... did not match the expected shape") for a body of the wrong shape.
+Invalid arguments throw `ArgumentException` before any request. Cancelling a `CancellationToken` you passed always throws `OperationCanceledException`.
 
 ## Differences from coolhand-node
 
@@ -272,7 +273,10 @@ request. Cancelling a `CancellationToken` you passed always throws `OperationCan
 - **Read results are `System.Text.Json.Nodes.JsonNode`** (as coolhand-java uses Jackson's
   `JsonNode`), plus typed `FeedbackResponse`, `LogResponse`, `ClientFile`, `ExperimentDetail` and
   friends where node has named interfaces. Typed experiment reads keep fields they don't declare in
-  `AdditionalProperties`, as node's index signatures do.
+  `AdditionalProperties` on every nested record, as node's index signatures do.
+- **Typed experiment reads are validated.** Node returns whatever JSON arrives under its TypeScript
+  types; .NET binds it, so a body of the wrong shape throws `CoolhandException`, and one malformed
+  row fails the whole list page.
 - **Collector string and User-Agent** are `coolhand-csharp-<version>-<method>` and
   `coolhand-csharp/<version>`.
 - **`LlmRequestLogId`** is a string; a legacy integer id goes in `LlmRequestLogNumericId`.

@@ -26,16 +26,18 @@ public class ExperimentsLiveTests
     {
         var service = Service();
         var summary = (await service.ListExperimentsAsync(new ListExperimentsParams { Per = 1 })).Items.FirstOrDefault()
-                      ?? throw new InvalidOperationException("The live client has no experiments to read; this test does not create one.");
+                      ?? throw new InvalidOperationException(
+                          "The live client has no experiments to read; register one via POST /api/v2/experiments, then rerun.");
+        var id = Assert.IsType<string>(summary.Id);
 
-        var detail = await service.GetExperimentAsync(summary.Id);
+        var detail = await service.GetExperimentAsync(id);
 
         using var http = new HttpClient();
-        using var request = new HttpRequestMessage(HttpMethod.Get, Live.BaseUrl!.TrimEnd('/') + "/api/v2/experiments/" + Uri.EscapeDataString(summary.Id));
+        using var request = new HttpRequestMessage(HttpMethod.Get, Live.BaseUrl!.TrimEnd('/') + "/api/v2/experiments/" + Uri.EscapeDataString(id));
         request.Headers.Add("X-API-Key", Live.ApiKey);
         using var raw = await http.SendAsync(request);
         Assert.Equal(200, (int)raw.StatusCode);
-        JsonAssert.Equivalent(JsonNode.Parse(await raw.Content.ReadAsStringAsync()), JsonSerializer.SerializeToNode(detail));
+        JsonAssert.EquivalentIgnoringNulls(JsonNode.Parse(await raw.Content.ReadAsStringAsync()), JsonSerializer.SerializeToNode(detail));
 
         Assert.Equal(summary.Id, detail.Id);
         Assert.Equal(summary.Key, detail.Key);

@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
 using System.Text.RegularExpressions;
 using CoolhandLabs.Internal;
 using CoolhandLabs.Models;
@@ -444,28 +445,29 @@ public abstract class BaseService
         (await GetJsonWithHeadersAsync(url, noun, ct).ConfigureAwait(false)).Body;
 
     /// <summary>Binds a parsed JSON object to <typeparamref name="T"/>, or throws <see cref="CoolhandException"/> with the noun's wording.</summary>
-    internal T ToRecord<T>(JsonNode node, string noun) where T : class
+    internal T ToRecord<T>(JsonNode node, JsonTypeInfo<T> typeInfo, string noun) where T : class
     {
         try
         {
-            return Json.ToRecord<T>(node) ?? throw new JsonException("The JSON value was null.");
+            return Json.ToRecord(node, typeInfo) ?? throw new JsonException("The JSON value was null.");
         }
-        catch (Exception e) when (e is JsonException or NotSupportedException or InvalidOperationException)
+        catch (JsonException e)
         {
             throw new CoolhandException(noun + " response did not match the expected shape: " + DescribeError(e));
         }
     }
 
     /// <summary>GETs a JSON object and binds it to <typeparamref name="T"/>.</summary>
-    internal async Task<T> GetRecordAsync<T>(string url, string noun, CancellationToken ct) where T : class =>
-        ToRecord<T>(await GetJsonAsync(url, noun, ct).ConfigureAwait(false), noun);
+    internal async Task<T> GetRecordAsync<T>(string url, JsonTypeInfo<T> typeInfo, string noun, CancellationToken ct) where T : class =>
+        ToRecord(await GetJsonAsync(url, noun, ct).ConfigureAwait(false), typeInfo, noun);
 
-    /// <summary><see cref="ListPageAsync"/> with each item bound to <typeparamref name="T"/>.</summary>
-    internal async Task<Page<T>> ListRecordPageAsync<T>(string url, string noun, int? page, int? per, CancellationToken ct) where T : class
-    {
-        var raw = await ListPageAsync(url, noun, page, per, ct).ConfigureAwait(false);
-        return new Page<T>(raw.Items.Select(item => ToRecord<T>(item, noun)).ToList(), raw.Pagination);
-    }
+    /// <summary>
+    /// <see cref="ListPageAsync"/> with each item bound to <typeparamref name="T"/>. All or nothing: one item
+    /// of the wrong shape fails the page.
+    /// </summary>
+    internal Task<Page<T>> ListRecordPageAsync<T>(string url, JsonTypeInfo<T> typeInfo, string noun, int? page, int? per, CancellationToken ct)
+        where T : class =>
+        ListMappedPageAsync(url, noun, page, per, item => ToRecord(item, typeInfo, noun), ct);
 
     /// <summary>A record upserted by key, and whether the server created it (201) rather than updated it (200).</summary>
     internal sealed record Upserted(JsonNode Record, bool Created);
@@ -576,18 +578,22 @@ public abstract class BaseService
     }
 
     /// <summary>The elements of a bare JSON array response.</summary>
-    internal static IReadOnlyList<JsonNode> Items(JsonNode body, string noun)
-    {
-        if (body is not JsonArray array) throw new CoolhandException(noun + " response was not a JSON array");
-        return array.Where(item => item is not null).Select(item => item!.DeepClone()).ToList();
-    }
+    internal static IReadOnlyList<JsonNode> Items(JsonNode body, string noun) =>
+        ArrayOf(body, noun).OfType<JsonNode>().Select(item => item.DeepClone()).ToList();
+
+    private static JsonArray ArrayOf(JsonNode body, string noun) =>
+        body as JsonArray ?? throw new CoolhandException(noun + " response was not a JSON array");
 
     /// <summary>GETs a bare-array list endpoint and reads its pagination headers.</summary>
-    internal async Task<Page<JsonNode>> ListPageAsync(string url, string noun, int? page, int? per, CancellationToken ct)
+    internal Task<Page<JsonNode>> ListPageAsync(string url, string noun, int? page, int? per, CancellationToken ct) =>
+        ListMappedPageAsync(url, noun, page, per, item => item.DeepClone(), ct);
+
+    /// <summary>GETs a bare-array list endpoint and maps each element; null elements are dropped before pagination counts them.</summary>
+    private async Task<Page<T>> ListMappedPageAsync<T>(string url, string noun, int? page, int? per, Func<JsonNode, T> map, CancellationToken ct)
     {
         var r = await GetJsonWithHeadersAsync(url, noun, ct).ConfigureAwait(false);
-        var items = Items(r.Body, noun);
-        return new Page<JsonNode>(items, PaginationFromHeaders(r.Headers, items.Count, page, per));
+        var items = ArrayOf(r.Body, noun).OfType<JsonNode>().Select(map).ToList();
+        return new Page<T>(items, PaginationFromHeaders(r.Headers, items.Count, page, per));
     }
 
     /// <summary>Logs a separator line (when not silent).</summary>
