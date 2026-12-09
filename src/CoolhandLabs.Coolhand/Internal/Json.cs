@@ -62,6 +62,9 @@ internal static class Json
 
     public static string Pretty(JsonNode? node) => node is null ? "null" : node.ToJsonString(Indented);
 
+    /// <summary>Binds <paramref name="node"/> to a <c>[JsonPropertyName]</c> record; throws <see cref="JsonException"/> on a shape mismatch.</summary>
+    public static T? ToRecord<T>(JsonNode node) => node.Deserialize<T>(Compact);
+
     /// <summary>A string property, or the text of a scalar property, or null.</summary>
     public static string? Text(JsonNode? node, string key)
     {

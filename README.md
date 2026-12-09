@@ -162,6 +162,15 @@ var article = await helpCenter.GetHelpArticleAsync(articles.Items[0]["slug"]!.Ge
 
 See [docs/help-center.md](docs/help-center.md).
 
+## Reading Experiments
+
+```csharp
+var experiments = await coolhand.ListExperimentsAsync(new ListExperimentsParams { Status = "running" });
+var experiment = await coolhand.GetExperimentAsync(experiments.Items[0].Id);   // Result.Metrics is null until evaluated
+```
+
+See [docs/experiments.md](docs/experiments.md).
+
 ## Reading Referenced Files
 
 ```csharp
@@ -261,8 +270,9 @@ request. Cancelling a `CancellationToken` you passed always throws `OperationCan
 - **Declared context uses `AsyncLocal<T>`**, so it flows across `await` and into tasks started inside
   the block, like `AsyncLocalStorage`.
 - **Read results are `System.Text.Json.Nodes.JsonNode`** (as coolhand-java uses Jackson's
-  `JsonNode`), plus typed `FeedbackResponse`, `LogResponse`, `ClientFile` and friends where node has
-  named interfaces.
+  `JsonNode`), plus typed `FeedbackResponse`, `LogResponse`, `ClientFile`, `ExperimentDetail` and
+  friends where node has named interfaces. Typed experiment reads keep fields they don't declare in
+  `AdditionalProperties`, as node's index signatures do.
 - **Collector string and User-Agent** are `coolhand-csharp-<version>-<method>` and
   `coolhand-csharp/<version>`.
 - **`LlmRequestLogId`** is a string; a legacy integer id goes in `LlmRequestLogNumericId`.
@@ -287,6 +297,7 @@ request. Cancelling a `CancellationToken` you passed always throws `OperationCan
 - [Reading Templates](docs/template-search.md)
 - [Reading Step Templates](docs/step-templates.md)
 - [Reading Workloads](docs/workload-search.md)
+- [Reading Experiments](docs/experiments.md)
 - [Reading Referenced Files](docs/llm-reference-search.md)
 - [Reading the Help Center](docs/help-center.md)
 - [Linking Feedback to an Optimization](docs/feedback-links.md)

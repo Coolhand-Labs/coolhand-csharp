@@ -11,7 +11,7 @@ namespace CoolhandLabs;
 /// <summary>
 /// The Coolhand client: logs LLM calls captured by <see cref="CoolhandHandler"/>, submits feedback and
 /// manual logs, declares workloads with <see cref="WithContext{T}(DeclaredContext, Func{T})"/>, and reads
-/// logs, feedback, templates, workloads and more back.
+/// logs, feedback, templates, workloads, experiments and more back.
 /// </summary>
 /// <example>
 /// <code>
@@ -54,6 +54,7 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
         WorkloadService = new WorkloadService(config);
         ClientFileService = new ClientFileService(config);
         LlmReferenceService = new LlmReferenceService(config);
+        ExperimentService = new ExperimentService(config);
         HelpCenterDocsService = new HelpCenterDocsService(config);
         OptimizationFeedbackLinkService = new OptimizationFeedbackLinkService(config);
         McpService = new McpService(config);
@@ -316,6 +317,15 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
     public Task<UpsertResult?> UpsertTemplateAsync(UpsertTemplateParams parameters, CancellationToken ct = default) =>
         TemplateService.UpsertAsync(parameters, ct);
 
+    // ------------------------------------------------------------------ experiments
+
+    /// <summary>Lists A/B tests, newest first (private API key).</summary>
+    public Task<Page<ExperimentSummary>> ListExperimentsAsync(ListExperimentsParams? parameters = null, CancellationToken ct = default) =>
+        ExperimentService.ListExperimentsAsync(parameters, ct);
+
+    /// <summary>One A/B test with its last evaluation (private API key).</summary>
+    public Task<ExperimentDetail> GetExperimentAsync(string id, CancellationToken ct = default) => ExperimentService.GetExperimentAsync(id, ct);
+
     // ------------------------------------------------------------------ referenced files
 
     /// <summary>Files your logged requests reference, one row per path (private API key).</summary>
@@ -435,6 +445,8 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
     public ClientFileService ClientFileService { get; }
     /// <summary>Referenced files.</summary>
     public LlmReferenceService LlmReferenceService { get; }
+    /// <summary>Experiments (A/B tests).</summary>
+    public ExperimentService ExperimentService { get; }
     /// <summary>Help center.</summary>
     public HelpCenterDocsService HelpCenterDocsService { get; }
     /// <summary>Optimization feedback links.</summary>

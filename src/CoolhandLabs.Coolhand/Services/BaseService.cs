@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using CoolhandLabs.Internal;
@@ -441,6 +442,30 @@ public abstract class BaseService
     /// <summary>GETs and parses a JSON body.</summary>
     internal async Task<JsonNode> GetJsonAsync(string url, string noun, CancellationToken ct) =>
         (await GetJsonWithHeadersAsync(url, noun, ct).ConfigureAwait(false)).Body;
+
+    /// <summary>Binds a parsed JSON object to <typeparamref name="T"/>, or throws <see cref="CoolhandException"/> with the noun's wording.</summary>
+    internal T ToRecord<T>(JsonNode node, string noun) where T : class
+    {
+        try
+        {
+            return Json.ToRecord<T>(node) ?? throw new JsonException("The JSON value was null.");
+        }
+        catch (Exception e) when (e is JsonException or NotSupportedException or InvalidOperationException)
+        {
+            throw new CoolhandException(noun + " response did not match the expected shape: " + DescribeError(e));
+        }
+    }
+
+    /// <summary>GETs a JSON object and binds it to <typeparamref name="T"/>.</summary>
+    internal async Task<T> GetRecordAsync<T>(string url, string noun, CancellationToken ct) where T : class =>
+        ToRecord<T>(await GetJsonAsync(url, noun, ct).ConfigureAwait(false), noun);
+
+    /// <summary><see cref="ListPageAsync"/> with each item bound to <typeparamref name="T"/>.</summary>
+    internal async Task<Page<T>> ListRecordPageAsync<T>(string url, string noun, int? page, int? per, CancellationToken ct) where T : class
+    {
+        var raw = await ListPageAsync(url, noun, page, per, ct).ConfigureAwait(false);
+        return new Page<T>(raw.Items.Select(item => ToRecord<T>(item, noun)).ToList(), raw.Pagination);
+    }
 
     /// <summary>A record upserted by key, and whether the server created it (201) rather than updated it (200).</summary>
     internal sealed record Upserted(JsonNode Record, bool Created);
