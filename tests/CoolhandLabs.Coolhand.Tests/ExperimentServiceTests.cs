@@ -127,6 +127,28 @@ public class ExperimentServiceTests
         Assert.All(experiment.Arms, arm => Assert.Null(arm.Live));
     }
 
+    [Theory]
+    [InlineData("\"cost\":{\"n\":112,\"total\":0.4704,\"mean\":0.0042,\"coverage\":0.9739},", "")]
+    [InlineData("\"latency_ms\":{\"n\":115,\"total\":212750,\"mean\":1850,\"coverage\":1}", "\"latency_ms\":\"n/a\"")]
+    [InlineData("\"cost\":{\"n\":112,", "\"cost\":{")]
+    [InlineData("\"calls\":118", "\"calls\":118.5")]
+    public async Task LiveIsNullWhenACostOrLatencyStatOrACountIsMissingOrMalformed(string find, string replacement)
+    {
+        Assert.Contains(find, FullLive);
+        var experiment = await new ExperimentService(Config(Answer(200, DetailWithLive(FullLive.Replace(find, replacement))))).GetExperimentAsync("exp_1");
+        Assert.Null(experiment.Arms[0].Live);
+    }
+
+    [Fact]
+    public async Task LiveKeepsFieldsTheDefinitionDoesNotDeclareInRaw()
+    {
+        var extended = FullLive.Replace("\"calls\":118", "\"p95_ms\":4100,\"calls\":118").Replace("\"cost\":{", "\"cost\":{\"currency\":\"USD\",");
+        var experiment = await new ExperimentService(Config(Answer(200, DetailWithLive(extended)))).GetExperimentAsync("exp_1");
+        Assert.Equal(118, experiment.Arms[0].Live!.Calls);
+        Assert.Equal(4100, (int)experiment.Raw["arms"]![0]!["live"]!["p95_ms"]!);
+        Assert.Equal("USD", (string)experiment.Raw["arms"]![0]!["live"]!["cost"]!["currency"]!);
+    }
+
     [Fact]
     public async Task LiveIsOnEveryDetailShapedResponse()
     {
