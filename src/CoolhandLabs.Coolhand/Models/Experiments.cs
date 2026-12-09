@@ -180,8 +180,8 @@ public sealed record ExperimentResultMetrics
 /// <summary>One arm's score on one metric: the fields every metric shares.</summary>
 public record ExperimentArmScore
 {
-    /// <summary>Requests (or votes, or evals) the arm was scored on.</summary>
-    [JsonPropertyName("n")] public long N { get; init; }
+    /// <summary>Requests (or votes, or evals) the arm was scored on. Required: a score without it fails binding.</summary>
+    [JsonPropertyName("n"), JsonRequired] public long N { get; init; }
     /// <summary>The arm's rate or mean; null when <see cref="N"/> is 0.</summary>
     [JsonPropertyName("value")] public double? Value { get; init; }
     /// <summary><see cref="Value"/> minus the champion's; null for the champion.</summary>
@@ -201,8 +201,8 @@ public record ExperimentArmScore
 /// <summary>A score on a rate metric (correctness pass rate, feedback, failures).</summary>
 public sealed record ExperimentRateScore : ExperimentArmScore
 {
-    /// <summary>How many of <see cref="ExperimentArmScore.N"/> counted.</summary>
-    [JsonPropertyName("conversions")] public long Conversions { get; init; }
+    /// <summary>How many of <see cref="ExperimentArmScore.N"/> counted. Required: a score without it fails binding.</summary>
+    [JsonPropertyName("conversions"), JsonRequired] public long Conversions { get; init; }
 }
 
 /// <summary>A score on an average metric (correctness score, cost, latency).</summary>

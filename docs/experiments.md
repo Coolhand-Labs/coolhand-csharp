@@ -12,9 +12,10 @@ unknown `Status`, `Origin` or `Kind`, or a `WorkloadId` that isn't yours, is a `
 client's experiment, is a `404`. A null or blank id throws `ArgumentException` before any request.
 
 Binding is strict and all or nothing: a body of the wrong shape (a string where a number belongs, a
-fractional `N`, `Arms` that isn't an array) throws `CoolhandException` ("Experiment response did not
-match the expected shape: ..."), and on a list one such row fails the whole page rather than being
-skipped. A `null` row is dropped instead, and when the response has no `X-Total-Count` header the
+fractional or missing `N`, a missing `Conversions` on a rate score, `Arms` that isn't an array)
+throws `CoolhandException` ("Experiment response did not match the expected shape: ..."), and on a
+list one such row fails the whole page rather than being skipped; the message names the row as
+`at [i]`, its index in the response array. A `null` row is dropped instead, and when the response has no `X-Total-Count` header the
 estimated totals count only the rows kept.
 
 ```csharp

@@ -424,6 +424,18 @@ public class ExperimentServiceTests
         Assert.Empty(api.Requests);
     }
 
+    [Theory]
+    [InlineData("cost", "n")]
+    [InlineData("failures", "n")]
+    [InlineData("failures", "conversions")]
+    public async Task AScoreMissingARequiredCountThrowsInsteadOfReadingZero(string metric, string field)
+    {
+        var body = EvaluatedWith(b => b["result"]!["metrics"]![metric]!["champion"]!.AsObject().Remove(field));
+        var e = await Assert.ThrowsAsync<CoolhandException>(() => Service(Answer(body.ToJsonString())).GetExperimentAsync("x"));
+        Assert.StartsWith("Experiment response did not match the expected shape: ", e.Message);
+        Assert.Contains(field, e.Message);
+    }
+
     [Fact]
     public async Task OneMalformedRowFailsTheWholePage()
     {
