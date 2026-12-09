@@ -394,7 +394,8 @@ public class ExperimentServiceTests
         var wrongType = Answer(EvaluatedWith(b => b["result"]!["metrics"]!["cost"]!["champion"]!["n"] = "many").ToJsonString());
         var e = await Assert.ThrowsAsync<CoolhandException>(() => Service(wrongType).GetExperimentAsync("x"));
         Assert.IsNotType<CoolhandHttpException>(e);
-        Assert.StartsWith("Experiment response did not match the expected shape", e.Message);
+        Assert.StartsWith("Experiment response did not match the expected shape: ", e.Message);
+        Assert.Contains("$.result.metrics.cost.champion.n", e.Message);
 
         await Assert.ThrowsAsync<CoolhandException>(() => Service(Answer("{\"id\":\"x\"}")).ListExperimentsAsync());
         await Assert.ThrowsAsync<CoolhandException>(() => Service(Answer("[1]")).ListExperimentsAsync());
@@ -433,10 +434,11 @@ public class ExperimentServiceTests
             b["id"] = "bad";
             b["arms"] = "two";
         });
-        var api = Answer(new JsonArray(good.DeepClone(), bad, good.DeepClone()).ToJsonString());
+        var api = Answer(new JsonArray(null, good.DeepClone(), bad, good.DeepClone()).ToJsonString());
         var e = await Assert.ThrowsAsync<CoolhandException>(() => Service(api).ListExperimentsAsync());
         Assert.IsNotType<CoolhandHttpException>(e);
-        Assert.StartsWith("Experiment response did not match the expected shape", e.Message);
+        Assert.StartsWith("Experiment response did not match the expected shape at [2]: ", e.Message);
+        Assert.Contains("$.arms", e.Message);
     }
 
     [Fact]
