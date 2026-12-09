@@ -28,9 +28,13 @@ public sealed class FakeHandler : HttpMessageHandler
     /// <summary>When set, every request waits for this task before it is answered.</summary>
     public Task? Gate { get; set; }
 
+    /// <summary>When set, every request waits this long (counted from when it arrives) before it is answered.</summary>
+    public TimeSpan? Delay { get; set; }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         if (Gate is not null) await Gate.ConfigureAwait(false);
+        if (Delay is { } delay) await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
         string? body = null;
         if (request.Content is not null)
         {
@@ -169,6 +173,47 @@ public sealed class ChunkedStream : Stream
     protected override void Dispose(bool disposing)
     {
         Disposed = true;
+        base.Dispose(disposing);
+    }
+}
+
+/// <summary>A stream that sleeps before every read of the stream it wraps, to model a slow provider.</summary>
+public sealed class SlowStream : Stream
+{
+    private readonly Stream _inner;
+    private readonly TimeSpan _delay;
+
+    public SlowStream(Stream inner, TimeSpan delay)
+    {
+        _inner = inner;
+        _delay = delay;
+    }
+
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override void Flush() { }
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        Thread.Sleep(_delay);
+        return _inner.Read(buffer, offset, count);
+    }
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        await Task.Delay(_delay, cancellationToken).ConfigureAwait(false);
+        return await _inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _inner.Dispose();
         base.Dispose(disposing);
     }
 }

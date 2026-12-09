@@ -303,6 +303,14 @@ public sealed record CallData
     /// </summary>
     public bool StreamIncomplete { get; init; }
 
+    /// <summary>
+    /// Elapsed milliseconds from the start of the request to the end of the response body (for a
+    /// stream, to its end; for one cancelled or disposed early, to that moment, or for a non-streamed body to the
+    /// end of the background read of the rest; for one logged after the idle timeout, to the last read), sent as <c>duration_ms</c> so
+    /// the server can record the call's latency. Null (omitted) when unknown.
+    /// </summary>
+    public double? DurationMs { get; init; }
+
     /// <summary>The wire form (<c>raw_request</c>).</summary>
     public JsonObject ToJson()
     {
@@ -319,6 +327,7 @@ public sealed record CallData
             ["status_code"] = StatusCode,
             ["protocol"] = Protocol,
         };
+        if (DurationMs is { } duration) obj["duration_ms"] = duration;
         if (StreamIncomplete) obj["stream_incomplete"] = true;
         return obj;
     }

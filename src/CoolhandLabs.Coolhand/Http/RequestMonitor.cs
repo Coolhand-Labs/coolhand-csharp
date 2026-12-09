@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -133,6 +134,7 @@ public sealed class CaptureSession
         Monitor = monitor;
         Id = id;
         Timestamp = JsText.IsoTimestamp(DateTimeOffset.UtcNow);
+        StartTimestamp = Stopwatch.GetTimestamp();
         Method = method ?? "GET";
         SanitizedUrl = monitor.Patterns.SanitizeUrl(url);
         SanitizedHeaders = monitor.Patterns.SanitizeHeaders(headers, matched.Pattern);
@@ -149,6 +151,9 @@ public sealed class CaptureSession
     public long Id { get; }
 
     internal string Timestamp { get; }
+
+    /// <summary>Monotonic clock reading when the session began; the base of <c>duration_ms</c>.</summary>
+    internal long StartTimestamp { get; }
 
     internal string Method { get; }
 
@@ -202,6 +207,7 @@ public sealed class ResponseCapture
     private readonly object _timerLock = new();
     private Timer? _idleTimer;
     private int _finished;
+    private long _lastActivity;
 
     internal ResponseCapture(CaptureSession session, int statusCode, IEnumerable<KeyValuePair<string, IEnumerable<string>>>? headers)
     {
@@ -257,9 +263,10 @@ public sealed class ResponseCapture
     /// <summary>A host-facing stream that captures what passes through it.</summary>
     public Stream Wrap(Stream body) => new CapturingReadStream(body, this);
 
-    /// <summary>Restarts the idle timer; integrations call this whenever the host shows activity.</summary>
+    /// <summary>Restarts the idle timer; integrations call this whenever the host shows activity. A call logged after the idle timeout reports its duration up to the last touch.</summary>
     public void Touch()
     {
+        Volatile.Write(ref _lastActivity, Stopwatch.GetTimestamp());
         var timeout = _session.Monitor.IdleTimeout;
         if (timeout <= TimeSpan.Zero || IsFinished) return;
         lock (_timerLock)
@@ -267,7 +274,7 @@ public sealed class ResponseCapture
             if (IsFinished) return;
             if (_idleTimer is null)
             {
-                _idleTimer = new Timer(static state => ((ResponseCapture)state!).Abandoned(), this, timeout, Timeout.InfiniteTimeSpan);
+                _idleTimer = new Timer(static state => ((ResponseCapture)state!).AbandonedIdle(), this, timeout, Timeout.InfiniteTimeSpan);
             }
             else
             {
@@ -276,8 +283,12 @@ public sealed class ResponseCapture
         }
     }
 
-    private void Finish(bool incomplete)
+    // The idle timer fires `IdleTimeout` after the host last read; the wait is not part of the call's duration.
+    private void AbandonedIdle() => Finish(true, Volatile.Read(ref _lastActivity));
+
+    private void Finish(bool incomplete, long? endTimestamp = null)
     {
+        var end = endTimestamp ?? Stopwatch.GetTimestamp();
         if (Interlocked.Exchange(ref _finished, 1) != 0) return;
         lock (_timerLock)
         {
@@ -288,15 +299,15 @@ public sealed class ResponseCapture
         monitor.FinalizeStarted();
         try
         {
-            _ = Task.Run(() => Submit(incomplete));
+            _ = Task.Run(() => Submit(incomplete, end));
         }
         catch
         {
-            Submit(incomplete);
+            Submit(incomplete, end);
         }
     }
 
-    private void Submit(bool incomplete)
+    private void Submit(bool incomplete, long endTimestamp)
     {
         var monitor = _session.Monitor;
         try
@@ -320,6 +331,7 @@ public sealed class ResponseCapture
                 StatusCode = _statusCode,
                 Protocol = _session.Protocol,
                 StreamIncomplete = incomplete,
+                DurationMs = Math.Round(Stopwatch.GetElapsedTime(_session.StartTimestamp, endTimestamp).TotalMilliseconds, 2),
             };
             monitor.Submit(callData, _session.Matched, _session.Declared);
         }
