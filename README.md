@@ -256,7 +256,8 @@ API or network failures; they return `null` and log the error. Read and admin me
 `CoolhandHttpException` (with `StatusCode`) on a non-2xx response and `CoolhandException` on network
 failures, redirects and non-JSON bodies. Typed reads (`ListExperimentsAsync`, `GetExperimentAsync`)
 also throw `CoolhandException` ("... did not match the expected shape") for a body of the wrong shape.
-Invalid arguments throw `ArgumentException` before any request. Cancelling a `CancellationToken` you passed always throws `OperationCanceledException`.
+Invalid arguments throw `ArgumentException` before any request. Cancelling a `CancellationToken` you
+passed always throws `OperationCanceledException`.
 
 ## Differences from coolhand-node
 

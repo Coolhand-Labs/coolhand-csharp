@@ -449,7 +449,7 @@ public abstract class BaseService
     {
         try
         {
-            return Json.ToRecord(node, typeInfo) ?? throw new JsonException("The JSON value was null.");
+            return node.Deserialize(typeInfo) ?? throw new JsonException("The JSON value was null.");
         }
         catch (JsonException e)
         {

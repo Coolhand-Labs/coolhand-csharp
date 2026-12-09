@@ -1,7 +1,6 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.Json.Serialization.Metadata;
 
 namespace CoolhandLabs.Internal;
 
@@ -62,9 +61,6 @@ internal static class Json
     public static string Stringify(JsonNode? node) => node is null ? "null" : node.ToJsonString(Compact);
 
     public static string Pretty(JsonNode? node) => node is null ? "null" : node.ToJsonString(Indented);
-
-    /// <summary>Binds <paramref name="node"/> to a <c>[JsonPropertyName]</c> record; throws <see cref="JsonException"/> on a shape mismatch.</summary>
-    public static T? ToRecord<T>(JsonNode node, JsonTypeInfo<T> typeInfo) => node.Deserialize(typeInfo);
 
     /// <summary>A string property, or the text of a scalar property, or null.</summary>
     public static string? Text(JsonNode? node, string key)

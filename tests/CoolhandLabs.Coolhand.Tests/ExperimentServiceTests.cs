@@ -101,6 +101,15 @@ public class ExperimentServiceTests
     }
 
     [Fact]
+    public async Task AFullPageWithNoTotalCountHeaderEstimatesANextPage()
+    {
+        var page = await Service(Answer("""[{"id": "a", "status": "running"}, {"id": "b", "status": "running"}]"""))
+            .ListExperimentsAsync(new ListExperimentsParams { Per = 2 });
+        Assert.Equal(["a", "b"], page.Items.Select(item => item.Id));
+        Assert.Equal(new Pagination(1, 2, 2, 1, true, false), page.Pagination);
+    }
+
+    [Fact]
     public async Task ListBindsSummariesAndToleratesValuesTheDefinitionDoesNotList()
     {
         var row = EvaluatedWith(b =>
@@ -393,6 +402,25 @@ public class ExperimentServiceTests
         var fractionalCount = Answer(EvaluatedWith(b => b["result"]!["metrics"]!["cost"]!["champion"]!["n"] = 1.5).ToJsonString());
         var fractional = await Assert.ThrowsAsync<CoolhandException>(() => Service(fractionalCount).GetExperimentAsync("x"));
         Assert.StartsWith("Experiment response did not match the expected shape", fractional.Message);
+    }
+
+    [Fact]
+    public async Task GetThrowsCoolhandExceptionForAnArrayBody()
+    {
+        var e = await Assert.ThrowsAsync<CoolhandException>(() => Service(Answer("[]")).GetExperimentAsync("x"));
+        Assert.IsNotType<CoolhandHttpException>(e);
+        Assert.StartsWith("Experiment response did not match the expected shape", e.Message);
+    }
+
+    [Fact]
+    public async Task CallerCancellationPropagatesFromBothReads()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var api = Answer(Evaluated);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Service(api).ListExperimentsAsync(ct: cts.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Service(api).GetExperimentAsync("x", cts.Token));
+        Assert.Empty(api.Requests);
     }
 
     [Fact]
