@@ -28,9 +28,13 @@ public sealed class FakeHandler : HttpMessageHandler
     /// <summary>When set, every request waits for this task before it is answered.</summary>
     public Task? Gate { get; set; }
 
+    /// <summary>When set, every request waits this long (counted from when it arrives) before it is answered.</summary>
+    public TimeSpan? Delay { get; set; }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         if (Gate is not null) await Gate.ConfigureAwait(false);
+        if (Delay is { } delay) await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
         string? body = null;
         if (request.Content is not null)
         {

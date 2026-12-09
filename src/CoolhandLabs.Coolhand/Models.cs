@@ -304,8 +304,8 @@ public sealed record CallData
     public bool StreamIncomplete { get; init; }
 
     /// <summary>
-    /// Wall-clock milliseconds from the start of the request to the end of the response body (for a
-    /// stream, to its end; for one abandoned early, to where it stopped), sent as <c>duration_ms</c> so
+    /// Elapsed milliseconds from the start of the request to the end of the response body (for a
+    /// stream, to its end; for one abandoned early, to when it was abandoned), sent as <c>duration_ms</c> so
     /// the server can record the call's latency. Null (omitted) when unknown.
     /// </summary>
     public double? DurationMs { get; init; }
