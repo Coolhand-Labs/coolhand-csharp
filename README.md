@@ -276,6 +276,8 @@ request. Cancelling a `CancellationToken` you passed always throws `OperationCan
   `coolhand-csharp/<version>`.
 - **`LlmRequestLogId`** is a string; a legacy integer id goes in `LlmRequestLogNumericId`.
 - **Logging** goes through `CoolhandLog.Sink` instead of `console`.
+- **`GetApprenticeComparisonAsync` enums are closed.** A `category`, `verdict` or `evidence` value the
+  SDK does not know throws instead of passing through as a string, as node's unions would.
 
 ## Security
 

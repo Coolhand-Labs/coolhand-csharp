@@ -111,7 +111,6 @@ public class ApprenticeComparisonTests
         var api = Api(Body());
         await Service(api).GetApprenticeComparisonAsync(new ApprenticeComparisonParams { Category = ApprenticeComparisonCategory.BothRight });
         Assert.Equal("?category=both_right", api.Requests.Single().Uri.Query);
-        Assert.DoesNotContain("per_page", api.Requests.Single().Uri.Query);
     }
 
     [Fact]
