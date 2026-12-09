@@ -12,7 +12,7 @@ LogResponse? log = await coolhand.LogRequestAsync(new CallData
     ResponseBody = JsonNode.Parse(responseJson),
     StatusCode = 200,
     StreamIncomplete = false,
-    DurationMs = 842.5,   // wall-clock ms from request start to response end; omit when unknown
+    DurationMs = 842.5,   // elapsed ms from request start to response-body end; omit when unknown
 }, collector: "my-cli-1.2.0", metadata: new Dictionary<string, object?> { ["project_path"] = "/srv/app" });
 ```
 

@@ -205,6 +205,12 @@ public sealed class SlowStream : Stream
         return _inner.Read(buffer, offset, count);
     }
 
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        await Task.Delay(_delay, cancellationToken).ConfigureAwait(false);
+        return await _inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing) _inner.Dispose();

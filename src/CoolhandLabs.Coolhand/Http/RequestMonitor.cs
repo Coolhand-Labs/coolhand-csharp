@@ -263,7 +263,7 @@ public sealed class ResponseCapture
     /// <summary>A host-facing stream that captures what passes through it.</summary>
     public Stream Wrap(Stream body) => new CapturingReadStream(body, this);
 
-    /// <summary>Restarts the idle timer; integrations call this whenever the host shows activity.</summary>
+    /// <summary>Restarts the idle timer; integrations call this whenever the host shows activity. A call logged after the idle timeout reports its duration up to the last touch.</summary>
     public void Touch()
     {
         Volatile.Write(ref _lastActivity, Stopwatch.GetTimestamp());

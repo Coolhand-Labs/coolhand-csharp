@@ -37,7 +37,7 @@ server can record the call's latency. For a streamed response that is the end of
 the arrival of the headers; an error response (for example a 429 or 500) carries its real elapsed
 time. A body the host disposes or cancels early is measured to that moment (for a non-streamed body,
 to the end of the background read of the rest), and one logged after the idle timeout is measured
-to the last read, not the idle wait. A transport failure is not logged at all, so it has no duration.
+to the last read (or to the headers, if nothing was read), not the idle wait. A transport failure is not logged at all, so it has no duration.
 
 ## Abandoned streams
 
