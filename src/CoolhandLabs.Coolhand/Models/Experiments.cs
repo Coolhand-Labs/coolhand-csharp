@@ -14,6 +14,8 @@ public sealed record ListExperimentsParams
     public string? Kind { get; init; }
     /// <summary>Workload hashid.</summary>
     public string? WorkloadId { get; init; }
+    /// <summary>Case-insensitive substring of the experiment's key or name; blank is ignored.</summary>
+    public string? Q { get; init; }
     /// <summary>Page number.</summary>
     public int? Page { get; init; }
     /// <summary>Page size (at most 100, default 25).</summary>
@@ -76,6 +78,52 @@ public sealed record UpdateExperimentParams
     public string? Status { get; init; }
 }
 
+/// <summary>What one metric of <see cref="ExperimentArmLive"/> counted.</summary>
+/// <param name="N">Calls counted: successful ones with a price (cost) or a latency.</param>
+/// <param name="Total">Sum over those calls, or null when there are none.</param>
+/// <param name="Mean">Mean over those calls, or null when there are none.</param>
+/// <param name="Coverage">Share (0 to 1) of the arm's successful calls that carry the value, so a gap in what was captured shows
+/// here; null when there are no successful calls.</param>
+public sealed record ExperimentLiveStat(long N, double? Total, double? Mean, double? Coverage)
+{
+    internal static ExperimentLiveStat? FromJson(JsonNode? node)
+    {
+        if (node is not JsonObject o || ExperimentArmLive.Integer(o["n"]) is not { } n) return null;
+        return new ExperimentLiveStat(n, ExperimentArmLive.Number(o["total"]), ExperimentArmLive.Number(o["mean"]), ExperimentArmLive.Number(o["coverage"]));
+    }
+}
+
+/// <summary>
+/// An arm's traffic so far, counted from its logs the way the next score will count them. Only the experiment detail
+/// carries it (<see cref="ExperimentArm.Live"/>), not the list. Timestamps are ISO-8601 UTC strings.
+/// </summary>
+/// <param name="AsOf">When this was computed.</param>
+/// <param name="Exposures">Exposures Squishling reported for the arm; null unless the experiment comes from Squishling, and 0 means
+/// registered but none received yet.</param>
+/// <param name="FirstExposureAt">When the first exposure arrived, or null.</param>
+/// <param name="LatestExposureAt">When the latest exposure arrived, or null.</param>
+/// <param name="Calls">The arm's logs as the score counts them: inside the window, or a bakeoff's whole sample.</param>
+/// <param name="Failures">How many of those failed.</param>
+/// <param name="Cost">Cost per call.</param>
+/// <param name="LatencyMs">Latency per call, in milliseconds.</param>
+public sealed record ExperimentArmLive(string AsOf, long? Exposures, string? FirstExposureAt, string? LatestExposureAt, long Calls,
+    long Failures, ExperimentLiveStat Cost, ExperimentLiveStat LatencyMs)
+{
+    internal static long? Integer(JsonNode? node) => Number(node) is { } d && d == Math.Floor(d) && Math.Abs(d) < long.MaxValue ? (long)d : null;
+
+    internal static double? Number(JsonNode? node) => node is JsonValue v && Json.IsNumber(v) ? v.GetValue<double>() : null;
+
+    /// <summary>The live object, or null if <paramref name="node"/> is absent or lacks one of its required fields.</summary>
+    internal static ExperimentArmLive? FromJson(JsonNode? node)
+    {
+        if (node is not JsonObject o || Json.AsString(o["as_of"]) is not { } asOf) return null;
+        if (Integer(o["calls"]) is not { } calls || Integer(o["failures"]) is not { } failures) return null;
+        if (ExperimentLiveStat.FromJson(o["cost"]) is not { } cost || ExperimentLiveStat.FromJson(o["latency_ms"]) is not { } latency) return null;
+        return new ExperimentArmLive(asOf, Integer(o["exposures"]), Json.AsString(o["first_exposure_at"]), Json.AsString(o["latest_exposure_at"]),
+            calls, failures, cost, latency);
+    }
+}
+
 /// <summary>One arm of an <see cref="Experiment"/>.</summary>
 /// <param name="Key">The arm's key, unique within the experiment.</param>
 /// <param name="Name">Display name.</param>
@@ -86,13 +134,19 @@ public sealed record UpdateExperimentParams
 /// (<c>DeclaredContext.Experiment</c>); otherwise null.</param>
 public sealed record ExperimentArm(string? Key, string? Name, string? Role, string? ArmType, string? TemplateId, DeclaredExperiment? Declared)
 {
+    /// <summary>The arm's traffic so far; on the detail view only (a single experiment, or what register and update return), null in a list.</summary>
+    public ExperimentArmLive? Live { get; init; }
+
     internal static ExperimentArm FromJson(JsonNode? node)
     {
         var tag = node is JsonObject o && o["declared"] is JsonObject d ? d["experiment"] : null;
         var key = Json.Text(tag, "key");
         var arm = Json.Text(tag, "arm");
         return new ExperimentArm(Json.Text(node, "key"), Json.Text(node, "name"), Json.Text(node, "role"), Json.Text(node, "arm_type"),
-            Json.Text(node, "template_id"), key is null || arm is null ? null : new DeclaredExperiment(key, arm));
+            Json.Text(node, "template_id"), key is null || arm is null ? null : new DeclaredExperiment(key, arm))
+        {
+            Live = node is JsonObject armObject ? ExperimentArmLive.FromJson(armObject["live"]) : null,
+        };
     }
 }
 

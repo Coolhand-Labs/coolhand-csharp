@@ -128,6 +128,8 @@ public sealed class LoggingService : BaseService
             .Set("source_api_result", p.SourceApiResult)
             .Set("source_application", p.SourceApplication)
             .Set("project_path", p.ProjectPath)
+            .Set("experiment_key", p.ExperimentKey)
+            .Set("experiment_arm", p.ExperimentArm)
             .Set("unmatched_only", p.UnmatchedOnly)
             .Set("days_back", p.DaysBack)
             .Set("since", ToTimestampParam(p.Since))
