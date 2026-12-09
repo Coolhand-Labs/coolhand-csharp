@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using CoolhandLabs.Internal;
 using CoolhandLabs.Models;
@@ -138,6 +139,71 @@ public sealed class WorkloadService : BaseService
         }
         if (parameters.Reporter is not null) body["reporter"] = parameters.Reporter;
         return TemplateService.ToResult(PutByKeyAsync(parameters.Key, body, "Workload", ct));
+    }
+}
+
+/// <summary>
+/// How a Squishling apprentice (an LLM shadowing a Ruby implementation, the champion, which still answers
+/// every call) compares with the champion (<c>/api/v2/apprentice_comparisons</c>). Read-only; needs the
+/// private API key, and the public key is refused with a 401.
+/// </summary>
+public sealed class ApprenticeComparisonService : BaseService
+{
+    private sealed record Body
+    {
+        public required ApprenticeComparisonSummary Summary { get; init; }
+        public required IReadOnlyList<ApprenticeComparisonExample> Examples { get; init; }
+    }
+
+    /// <summary>Creates the service.</summary>
+    public ApprenticeComparisonService(ServiceConfig config) : base(config, "/api/v2/apprentice_comparisons") { }
+
+    /// <summary>
+    /// Compares the apprentice with its champion over a window (default the last 30 days, at most 180).
+    /// A window with no apprentice calls is a normal result with <c>Summary.Calls</c> of 0 and no examples.
+    /// </summary>
+    /// <returns>The summary, one page of examples, and the pagination read from the response headers.</returns>
+    /// <exception cref="ArgumentException">For an undefined <see cref="ApprenticeComparisonParams.Category"/> or a blank string bound.</exception>
+    /// <exception cref="CoolhandHttpException">On a non-2xx response: 401 for a missing or public key, 422
+    /// (<c>{"errors":{"field":["message"]}}</c>) for an unknown category or workload or a bad window, 504 when
+    /// the comparison timed out (shorten the window or pass a workload).</exception>
+    /// <exception cref="CoolhandException">On a network failure or a body that is not the documented shape.</exception>
+    public Task<ApprenticeComparisonResponse> GetApprenticeComparisonAsync(ApprenticeComparisonParams? parameters = null,
+        CancellationToken ct = default)
+    {
+        var p = parameters ?? new ApprenticeComparisonParams();
+        var url = new Query()
+            .Set("workload_id", p.WorkloadId)
+            .Set("since", p.Since?.Wire)
+            .Set("until", p.Until?.Wire)
+            .Set("category", p.Category is { } category ? ApprenticeComparisonWire.Name(category) : null)
+            .Set("answer_key", p.AnswerKey)
+            .Set("page", p.Page)
+            .Set("per", p.Per)
+            .AppendTo(ApiEndpoint);
+        return FetchComparisonAsync(url, p, ct);
+    }
+
+    private async Task<ApprenticeComparisonResponse> FetchComparisonAsync(string url, ApprenticeComparisonParams p, CancellationToken ct)
+    {
+        const string noun = "Apprentice comparison";
+        var r = await GetJsonWithHeadersAsync(url, noun, ct).ConfigureAwait(false);
+        Body? body;
+        try
+        {
+            body = r.Body.Deserialize<Body>(ApprenticeComparisonWire.Options);
+        }
+        catch (JsonException e)
+        {
+            throw new CoolhandException(noun + " response was not the documented shape: " + DescribeError(e), e);
+        }
+        if (body is null) throw new CoolhandException(noun + " response was not a JSON object");
+        return new ApprenticeComparisonResponse
+        {
+            Summary = body.Summary,
+            Examples = body.Examples,
+            Pagination = PaginationFromHeaders(r.Headers, body.Examples.Count, p.Page, p.Per),
+        };
     }
 }
 

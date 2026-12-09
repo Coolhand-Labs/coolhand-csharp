@@ -162,6 +162,15 @@ var article = await helpCenter.GetHelpArticleAsync(articles.Items[0]["slug"]!.Ge
 
 See [docs/help-center.md](docs/help-center.md).
 
+## Comparing a Squishling Apprentice
+
+```csharp
+var comparison = await coolhand.GetApprenticeComparisonAsync(new ApprenticeComparisonParams { WorkloadId = "xwjm0lgsdmy4" });
+ApprenticeComparisonVerdict verdict = comparison.Summary.Comparison.Verdict;   // the server's sign test
+```
+
+Private API key. See [docs/apprentice-comparison.md](docs/apprentice-comparison.md).
+
 ## Reading Referenced Files
 
 ```csharp
@@ -287,6 +296,7 @@ request. Cancelling a `CancellationToken` you passed always throws `OperationCan
 - [Reading Templates](docs/template-search.md)
 - [Reading Step Templates](docs/step-templates.md)
 - [Reading Workloads](docs/workload-search.md)
+- [Comparing a Squishling Apprentice](docs/apprentice-comparison.md)
 - [Reading Referenced Files](docs/llm-reference-search.md)
 - [Reading the Help Center](docs/help-center.md)
 - [Linking Feedback to an Optimization](docs/feedback-links.md)
