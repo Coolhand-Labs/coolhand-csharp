@@ -173,6 +173,41 @@ public sealed class ChunkedStream : Stream
     }
 }
 
+/// <summary>A stream that sleeps before every read of the stream it wraps, to model a slow provider.</summary>
+public sealed class SlowStream : Stream
+{
+    private readonly Stream _inner;
+    private readonly TimeSpan _delay;
+
+    public SlowStream(Stream inner, TimeSpan delay)
+    {
+        _inner = inner;
+        _delay = delay;
+    }
+
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override void Flush() { }
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        Thread.Sleep(_delay);
+        return _inner.Read(buffer, offset, count);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _inner.Dispose();
+        base.Dispose(disposing);
+    }
+}
+
 /// <summary>Captures what the SDK writes to <see cref="CoolhandLog"/> during a test.</summary>
 public sealed class LogCapture : IDisposable
 {

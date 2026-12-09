@@ -62,6 +62,16 @@ public class LoggingServiceTests
     }
 
     [Fact]
+    public async Task SendsDurationMsOnlyWhenSet()
+    {
+        var api = new FakeHandler();
+        await Service(api).LogRequestToApiAsync(new CallData { Url = "https://x" }, null, CollectionMethod.Manual);
+        await Service(api).LogRequestToApiAsync(new CallData { Url = "https://x", DurationMs = 1234.56 }, null, CollectionMethod.Manual);
+        Assert.False(((JsonObject)api.Requests[0].Json["llm_request_log"]!["raw_request"]!).ContainsKey("duration_ms"));
+        Assert.Equal(1234.56, api.Requests[1].Json["llm_request_log"]!["raw_request"]!["duration_ms"]!.GetValue<double>());
+    }
+
+    [Fact]
     public async Task ACollectorOverrideWinsAndEmptyDeclarationsAreNotSent()
     {
         var api = new FakeHandler();

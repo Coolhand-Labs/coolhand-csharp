@@ -267,6 +267,9 @@ request. Cancelling a `CancellationToken` you passed always throws `OperationCan
   `coolhand-csharp/<version>`.
 - **`LlmRequestLogId`** is a string; a legacy integer id goes in `LlmRequestLogNumericId`.
 - **Logging** goes through `CoolhandLog.Sink` instead of `console`.
+- **Latency.** Captured calls are sent with `raw_request.duration_ms` (as coolhand-ruby does), which
+  the server records as the call's latency; see
+  [docs/global-monitoring.md](docs/global-monitoring.md#latency).
 
 ## Security
 
