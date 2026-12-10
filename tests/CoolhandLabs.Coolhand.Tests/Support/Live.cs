@@ -1,7 +1,7 @@
 namespace CoolhandLabs.Tests.Support;
 
 /// <summary>
-/// The local Coolhand server the live tests read from: <c>COOLHAND_LIVE_BASE_URL</c> and
+/// The Coolhand server the live tests read from: <c>COOLHAND_LIVE_BASE_URL</c> and
 /// <c>COOLHAND_LIVE_API_KEY</c> (a private key for that server). Both must be set.
 /// </summary>
 public static class Live

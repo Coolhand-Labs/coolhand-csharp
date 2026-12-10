@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using CoolhandLabs.Internal;
 using CoolhandLabs.Models;
 using CoolhandLabs.Services;
 using CoolhandLabs.Tests.Support;
@@ -37,7 +38,7 @@ public class ExperimentsLiveTests
         request.Headers.Add("X-API-Key", Live.ApiKey);
         using var raw = await http.SendAsync(request);
         Assert.Equal(200, (int)raw.StatusCode);
-        JsonAssert.EquivalentIgnoringNulls(JsonNode.Parse(await raw.Content.ReadAsStringAsync()), JsonSerializer.SerializeToNode(detail));
+        JsonAssert.EquivalentIgnoringNulls(JsonNode.Parse(await raw.Content.ReadAsStringAsync()), JsonSerializer.SerializeToNode(detail, ExperimentJsonContext.Default.ExperimentDetail));
 
         Assert.Equal(summary.Id, detail.Id);
         Assert.Equal(summary.Key, detail.Key);

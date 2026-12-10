@@ -5,8 +5,8 @@ analytics platform: OpenAI, Anthropic, Google AI (Gemini), Vertex AI, Azure Open
 Services and AI Foundry, Amazon Bedrock, GitHub Models, OpenRouter, OpenCode, Cloudflare AI
 Gateway, DeepSeek, Mistral, Perplexity, xAI, Cohere, Ollama, ElevenLabs, TypeSafe Jev and more.
 Capture works with any `HttpClient`, with `IHttpClientFactory`, and with the official Anthropic C#
-SDK, and the same client submits feedback, declares workloads and reads logs, feedback, templates
-and workloads back.
+SDK, and the same client submits feedback, declares workloads and reads logs, feedback, templates,
+workloads and experiments back.
 
 `coolhand-csharp` is the .NET member of the Coolhand SDK family. Its behaviour, wire format,
 provider patterns and redaction follow [coolhand-node](https://github.com/Coolhand-Labs/coolhand-node)

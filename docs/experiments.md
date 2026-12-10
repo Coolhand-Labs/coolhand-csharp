@@ -15,8 +15,8 @@ Binding is strict and all or nothing: a body of the wrong shape (a string where 
 fractional or missing `N`, a missing `Conversions` on a rate score, `Arms` that isn't an array)
 throws `CoolhandException` ("Experiment response did not match the expected shape: ..."), and on a
 list one such row fails the whole page rather than being skipped; the message names the row as
-`at [i]`, its index in the response array. A `null` row is dropped instead, and when the response has no `X-Total-Count` header the
-estimated totals count only the rows kept.
+`at [i]`, its index in the response array. A `null` row is dropped instead, and when the response
+has no `X-Total-Count` header the estimated totals count only the rows kept.
 
 ```csharp
 var page = await coolhand.ListExperimentsAsync(new ListExperimentsParams { Status = "running" });
@@ -35,8 +35,9 @@ if (experiment.Result.Metrics is { } metrics)
 The API definition requires none of an experiment's, arm's or revision's own fields, so their string
 properties (`Id`, `Key`, `Kind`, `Status`, `StartedAt`, ...) are nullable and read `null` whether the
 server leaves the key out or sends `null`. Collections and the evaluation never read `null`: `Arms`
-and `Revisions` are empty, `Result` is empty (as for `{}`), a metric map in `Metrics` is empty, and
-`Window.From`/`To` are `""`. A `null` element in a list or metric map is dropped.
+and `Revisions` are empty, `Result` is empty (as for `{}`), and a metric map in `Metrics` is empty.
+`Window.From`/`To` are nullable too, though the definition requires them once a window is sent. A
+`null` element in a list or metric map is dropped.
 
 ## The evaluation
 
@@ -57,10 +58,10 @@ until every arm has data) and `Note` (why the difference wasn't tested, or `null
 
 `Kind`, `Origin`, `Status`, `PrimaryMetric`, `Verdict`, `Role` and `ArmType` are strings, not enums,
 so a value the server adds later reads as itself instead of failing. Keys the SDK doesn't declare are
-kept in `AdditionalProperties` (a `Dictionary<string, JsonElement>`, `null` when there are none) at
-every level: the experiment, each arm and its `Declared` value, each revision, `Result`, its
-`Window`, each score, and `Metrics` for a metric name the SDK doesn't list. New server fields reach
-you without an SDK release:
+kept in `AdditionalProperties` (a read-only `IReadOnlyDictionary<string, JsonElement>`, `null` when
+there are none) at every level: the experiment, each arm and its `Declared` value, each revision,
+`Result`, its `Window`, each score, and `Metrics` for a metric name the SDK doesn't list. New server
+fields reach you without an SDK release:
 
 ```csharp
 if (experiment.AdditionalProperties?.TryGetValue("assessment", out var assessment) == true)
@@ -68,3 +69,6 @@ if (experiment.AdditionalProperties?.TryGetValue("assessment", out var assessmen
     Console.WriteLine(assessment.GetRawText());
 }
 ```
+
+The records compare their lists, maps and `AdditionalProperties` by reference, so two reads of the
+same JSON are `==` only when all of those are empty or absent.

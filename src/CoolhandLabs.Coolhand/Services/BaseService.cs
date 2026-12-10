@@ -457,7 +457,7 @@ public abstract class BaseService
         catch (JsonException e)
         {
             var at = row is null ? "" : " at [" + row + "]";
-            throw new CoolhandException(noun + " response did not match the expected shape" + at + ": " + DescribeError(e));
+            throw ScrubbedError(noun + " response did not match the expected shape" + at, e);
         }
     }
 

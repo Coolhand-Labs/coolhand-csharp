@@ -5,7 +5,7 @@
     <RootNamespace>CoolhandLabs</RootNamespace>
     <AssemblyName>CoolhandLabs.Coolhand</AssemblyName>
     <PackageId>CoolhandLabs.Coolhand</PackageId>
-    <Description>Zero-dependency LLM cost and quality monitoring for .NET: logs OpenAI, Anthropic, Google AI, Azure OpenAI, Amazon Bedrock and other LLM API calls made through HttpClient to Coolhand, submits feedback, and reads logs, feedback, templates and workloads back.</Description>
+    <Description>Zero-dependency LLM cost and quality monitoring for .NET: logs OpenAI, Anthropic, Google AI, Azure OpenAI, Amazon Bedrock and other LLM API calls made through HttpClient to Coolhand, submits feedback, and reads logs, feedback, templates, workloads and experiments back.</Description>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <IsPackable>true</IsPackable>
   </PropertyGroup>

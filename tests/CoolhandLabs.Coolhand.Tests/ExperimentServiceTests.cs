@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using CoolhandLabs.Internal;
 using CoolhandLabs.Models;
 using CoolhandLabs.Services;
 using CoolhandLabs.Tests.Support;
@@ -195,7 +196,7 @@ public class ExperimentServiceTests
     public async Task GetRoundTripsTheEvaluatedExample()
     {
         var detail = await Service(Answer(Evaluated)).GetExperimentAsync("yepkmpms9kgv");
-        JsonAssert.Equivalent(JsonNode.Parse(Evaluated), JsonSerializer.SerializeToNode(detail));
+        JsonAssert.Equivalent(JsonNode.Parse(Evaluated), JsonSerializer.SerializeToNode(detail, ExperimentJsonContext.Default.ExperimentDetail));
     }
 
     [Fact]
@@ -212,7 +213,7 @@ public class ExperimentServiceTests
         Assert.Null(detail.Result.Metrics);
         Assert.Null(detail.Result.AdditionalProperties);
         Assert.Null(detail.EvaluatedAt);
-        JsonAssert.EquivalentIgnoringNulls(new JsonObject(), JsonSerializer.SerializeToNode(detail.Result));
+        JsonAssert.EquivalentIgnoringNulls(new JsonObject(), JsonSerializer.SerializeToNode(detail.Result, ExperimentJsonContext.Default.ExperimentResult));
     }
 
     [Fact]
@@ -270,8 +271,8 @@ public class ExperimentServiceTests
 
         Assert.Equal(new[] { "champion", "challenger" }, detail.Arms.Select(a => a.Key));
         Assert.Equal("9c8b7a", Assert.Single(detail.Revisions).Fingerprint);
-        Assert.Equal("", detail.Result.Window!.From);
-        Assert.Equal("", detail.Result.Window.To);
+        Assert.Null(detail.Result.Window!.From);
+        Assert.Null(detail.Result.Window.To);
         var metrics = detail.Result.Metrics!;
         Assert.Empty(metrics.Cost);
         Assert.Empty(metrics.Latency);
@@ -295,7 +296,7 @@ public class ExperimentServiceTests
         Assert.Equal("UTC", detail.Result.Window!.AdditionalProperties!["timezone"].GetString());
         Assert.Equal("haiku", Assert.Single(detail.Revisions).AdditionalProperties!["label"].GetString());
         Assert.Null(detail.Arms[0].AdditionalProperties);
-        JsonAssert.EquivalentIgnoringNulls(body, JsonSerializer.SerializeToNode(detail));
+        JsonAssert.EquivalentIgnoringNulls(body, JsonSerializer.SerializeToNode(detail, ExperimentJsonContext.Default.ExperimentDetail));
     }
 
     [Fact]
@@ -323,7 +324,20 @@ public class ExperimentServiceTests
         var interval = detail.Result.Metrics!.Cost["challenger"].AdditionalProperties!["interval"];
         Assert.Equal(0.0011, interval[1].GetDouble());
         Assert.Equal(0.94, detail.Result.Metrics.AdditionalProperties!["agreement_rate"].GetProperty("challenger").GetProperty("value").GetDouble());
-        JsonAssert.Equivalent(body, JsonSerializer.SerializeToNode(detail));
+        JsonAssert.Equivalent(body, JsonSerializer.SerializeToNode(detail, ExperimentJsonContext.Default.ExperimentDetail));
+    }
+
+    [Fact]
+    public async Task ExtrasAreReadOnlyAndAWithCopyCannotChangeTheOriginal()
+    {
+        var body = EvaluatedWith(b => b["assessment"] = new JsonObject { ["opinion"] = "ship it" });
+        var detail = await Service(Answer(body.ToJsonString())).GetExperimentAsync("x");
+        var copy = detail with { Name = "renamed" };
+
+        Assert.True(((ICollection<KeyValuePair<string, JsonElement>>)copy.AdditionalProperties!).IsReadOnly);
+        Assert.Throws<NotSupportedException>(() => ((IDictionary<string, JsonElement>)copy.AdditionalProperties!).Remove("assessment"));
+        Assert.Equal("ship it", detail.AdditionalProperties!["assessment"].GetProperty("opinion").GetString());
+        Assert.Equal("ship it", copy.AdditionalProperties!["assessment"].GetProperty("opinion").GetString());
     }
 
     [Fact]
@@ -396,6 +410,7 @@ public class ExperimentServiceTests
         Assert.IsNotType<CoolhandHttpException>(e);
         Assert.StartsWith("Experiment response did not match the expected shape: ", e.Message);
         Assert.Contains("$.result.metrics.cost.champion.n", e.Message);
+        Assert.IsAssignableFrom<JsonException>(e.InnerException);
 
         await Assert.ThrowsAsync<CoolhandException>(() => Service(Answer("{\"id\":\"x\"}")).ListExperimentsAsync());
         await Assert.ThrowsAsync<CoolhandException>(() => Service(Answer("[1]")).ListExperimentsAsync());

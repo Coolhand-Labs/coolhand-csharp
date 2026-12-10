@@ -8,7 +8,8 @@ namespace CoolhandLabs.Models;
 // verdict) never fails deserialization; the values the API defines today are listed in each doc.
 // Scalars the definition doesn't require are nullable; lists, maps and Result read as empty, never null.
 // ExperimentSummary and ExperimentArmScore stay unsealed only because the detail and score records extend them.
-// AdditionalProperties has an internal setter, not init: source generation cannot bind extension data through init.
+// Extension data binds through an internal ExtensionData (source generation cannot bind it through init) and is
+// exposed only as a read-only AdditionalProperties view, so a `with` copy sharing the dictionary is harmless.
 
 /// <summary>An A/B test as <c>GET /api/v2/experiments</c> lists it (no <c>result</c>; see <see cref="ExperimentDetail"/>).</summary>
 public record ExperimentSummary
@@ -51,7 +52,8 @@ public record ExperimentSummary
     public IReadOnlyList<ExperimentArm> Arms { get => _arms; init => _arms = NullFree.List(value); }
 
     /// <summary>Fields the server sends that this SDK does not declare, kept so they reach you without an SDK release.</summary>
-    [JsonExtensionData, JsonInclude] public Dictionary<string, JsonElement>? AdditionalProperties { get; internal set; }
+    [JsonIgnore] public IReadOnlyDictionary<string, JsonElement>? AdditionalProperties => ExtensionData?.AsReadOnly();
+    [JsonExtensionData, JsonInclude] internal Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
 
 /// <summary>One experiment from <c>GET /api/v2/experiments/{id}</c>, with its last evaluation.</summary>
@@ -88,7 +90,8 @@ public sealed record ExperimentArm
     /// <summary>For an arm scored on tagged logs: send this as <c>declared</c> on each of its logs; otherwise null.</summary>
     [JsonPropertyName("declared")] public ExperimentArmDeclaration? Declared { get; init; }
     /// <summary>Fields the server sends that this SDK does not declare, kept so they reach you without an SDK release.</summary>
-    [JsonExtensionData, JsonInclude] public Dictionary<string, JsonElement>? AdditionalProperties { get; internal set; }
+    [JsonIgnore] public IReadOnlyDictionary<string, JsonElement>? AdditionalProperties => ExtensionData?.AsReadOnly();
+    [JsonExtensionData, JsonInclude] internal Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
 
 /// <summary>The <c>declared</c> value that tags a log as traffic for one arm.</summary>
@@ -97,7 +100,8 @@ public sealed record ExperimentArmDeclaration
     /// <summary>The experiment and arm.</summary>
     [JsonPropertyName("experiment")] public ExperimentArmReference? Experiment { get; init; }
     /// <summary>Fields the server sends that this SDK does not declare, kept so they reach you without an SDK release.</summary>
-    [JsonExtensionData, JsonInclude] public Dictionary<string, JsonElement>? AdditionalProperties { get; internal set; }
+    [JsonIgnore] public IReadOnlyDictionary<string, JsonElement>? AdditionalProperties => ExtensionData?.AsReadOnly();
+    [JsonExtensionData, JsonInclude] internal Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
 
 /// <summary>An experiment key and one of its arm keys.</summary>
@@ -108,7 +112,8 @@ public sealed record ExperimentArmReference
     /// <summary>The arm's key.</summary>
     [JsonPropertyName("arm")] public string? Arm { get; init; }
     /// <summary>Fields the server sends that this SDK does not declare, kept so they reach you without an SDK release.</summary>
-    [JsonExtensionData, JsonInclude] public Dictionary<string, JsonElement>? AdditionalProperties { get; internal set; }
+    [JsonIgnore] public IReadOnlyDictionary<string, JsonElement>? AdditionalProperties => ExtensionData?.AsReadOnly();
+    [JsonExtensionData, JsonInclude] internal Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
 
 /// <summary>
@@ -122,21 +127,20 @@ public sealed record ExperimentResult
     /// <summary>Every metric, each a map of arm key to that arm's score; null until evaluated.</summary>
     [JsonPropertyName("metrics")] public ExperimentResultMetrics? Metrics { get; init; }
     /// <summary>Fields the server sends that this SDK does not declare, kept so they reach you without an SDK release.</summary>
-    [JsonExtensionData, JsonInclude] public Dictionary<string, JsonElement>? AdditionalProperties { get; internal set; }
+    [JsonIgnore] public IReadOnlyDictionary<string, JsonElement>? AdditionalProperties => ExtensionData?.AsReadOnly();
+    [JsonExtensionData, JsonInclude] internal Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
 
 /// <summary>The traffic window an evaluation scored.</summary>
 public sealed record ExperimentWindow
 {
-    private readonly string _from = "";
-    private readonly string _to = "";
-
-    /// <summary>ISO-8601 start; <c>""</c> if the server omits it or sends null.</summary>
-    [JsonPropertyName("from")] public string From { get => _from; init => _from = value ?? ""; }
-    /// <summary>ISO-8601 end; <c>""</c> if the server omits it or sends null.</summary>
-    [JsonPropertyName("to")] public string To { get => _to; init => _to = value ?? ""; }
+    /// <summary>ISO-8601 start; null if the server omits it or sends null.</summary>
+    [JsonPropertyName("from")] public string? From { get; init; }
+    /// <summary>ISO-8601 end; null if the server omits it or sends null.</summary>
+    [JsonPropertyName("to")] public string? To { get; init; }
     /// <summary>Fields the server sends that this SDK does not declare, kept so they reach you without an SDK release.</summary>
-    [JsonExtensionData, JsonInclude] public Dictionary<string, JsonElement>? AdditionalProperties { get; internal set; }
+    [JsonIgnore] public IReadOnlyDictionary<string, JsonElement>? AdditionalProperties => ExtensionData?.AsReadOnly();
+    [JsonExtensionData, JsonInclude] internal Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
 
 /// <summary>
@@ -174,7 +178,8 @@ public sealed record ExperimentResultMetrics
     [JsonPropertyName("latency")]
     public IReadOnlyDictionary<string, ExperimentAverageScore> Latency { get => _latency; init => _latency = NullFree.Map(value); }
     /// <summary>Metrics the server adds later, by name, each still a map of arm key to score.</summary>
-    [JsonExtensionData, JsonInclude] public Dictionary<string, JsonElement>? AdditionalProperties { get; internal set; }
+    [JsonIgnore] public IReadOnlyDictionary<string, JsonElement>? AdditionalProperties => ExtensionData?.AsReadOnly();
+    [JsonExtensionData, JsonInclude] internal Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
 
 /// <summary>One arm's score on one metric: the fields every metric shares.</summary>
@@ -195,7 +200,8 @@ public record ExperimentArmScore
     /// <summary>Why the difference wasn't tested (<c>needs_participants</c>, <c>needs_conversions</c>, <c>no_variance</c>), or null.</summary>
     [JsonPropertyName("note")] public string? Note { get; init; }
     /// <summary>Fields the server sends that this SDK does not declare, kept so they reach you without an SDK release.</summary>
-    [JsonExtensionData, JsonInclude] public Dictionary<string, JsonElement>? AdditionalProperties { get; internal set; }
+    [JsonIgnore] public IReadOnlyDictionary<string, JsonElement>? AdditionalProperties => ExtensionData?.AsReadOnly();
+    [JsonExtensionData, JsonInclude] internal Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
 
 /// <summary>A score on a rate metric (correctness pass rate, feedback, failures).</summary>
@@ -228,5 +234,6 @@ public sealed record ExperimentRevision
     /// <summary>ISO-8601 end time, if ended.</summary>
     [JsonPropertyName("ended_at")] public string? EndedAt { get; init; }
     /// <summary>Fields the server sends that this SDK does not declare, kept so they reach you without an SDK release.</summary>
-    [JsonExtensionData, JsonInclude] public Dictionary<string, JsonElement>? AdditionalProperties { get; internal set; }
+    [JsonIgnore] public IReadOnlyDictionary<string, JsonElement>? AdditionalProperties => ExtensionData?.AsReadOnly();
+    [JsonExtensionData, JsonInclude] internal Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
