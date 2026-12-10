@@ -141,6 +141,36 @@ public sealed class WorkloadService : BaseService
     }
 }
 
+/// <summary>A/B tests: list and read one with its last evaluation (<c>/api/v2/experiments</c>).</summary>
+public sealed class ExperimentService : BaseService
+{
+    /// <summary>Creates the service.</summary>
+    public ExperimentService(ServiceConfig config) : base(config, "/api/v2/experiments") { }
+
+    /// <summary>Lists experiments, newest first, detected and registered alike (private API key).</summary>
+    /// <exception cref="CoolhandHttpException">On a non-2xx response, e.g. 401 for a missing or public key, 422 for an unknown filter value.</exception>
+    /// <exception cref="CoolhandException">If any row did not match the expected shape (the whole page fails).</exception>
+    public Task<Page<ExperimentSummary>> ListExperimentsAsync(ListExperimentsParams? parameters = null, CancellationToken ct = default)
+    {
+        var p = parameters ?? new ListExperimentsParams();
+        var q = new Query()
+            .Set("status", p.Status)
+            .Set("origin", p.Origin)
+            .Set("kind", p.Kind)
+            .Set("workload_id", p.WorkloadId)
+            .Set("page", p.Page)
+            .Set("per", p.Per);
+        return ListRecordPageAsync(q.AppendTo(ApiEndpoint), ExperimentJsonContext.Default.ExperimentSummary, "Experiment", p.Page, p.Per, ct);
+    }
+
+    /// <summary>One experiment by hashid, with its last evaluation and Squishling revisions (private API key).</summary>
+    /// <exception cref="ArgumentException">If <paramref name="id"/> is null or blank, before any request.</exception>
+    /// <exception cref="CoolhandHttpException">On a non-2xx response, e.g. 404 for an unknown id or another client's experiment.</exception>
+    /// <exception cref="CoolhandException">If the body did not match the expected shape.</exception>
+    public Task<ExperimentDetail> GetExperimentAsync(string id, CancellationToken ct = default) =>
+        GetRecordAsync(BuildResourceUrl(id, "getExperiment: id must be a non-empty string"), ExperimentJsonContext.Default.ExperimentDetail, "Experiment", ct);
+}
+
 /// <summary>Files referenced in captured sessions (<c>/api/v2/llm_references</c>), last 90 days.</summary>
 public sealed class LlmReferenceService : BaseService
 {

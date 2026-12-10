@@ -7,7 +7,7 @@ namespace CoolhandLabs.Internal;
 /// <summary>JSON parsing and serialization with <c>JSON.parse</c>/<c>JSON.stringify</c>-like behaviour.</summary>
 internal static class Json
 {
-    private const int MaxDepth = 1024;
+    internal const int MaxDepth = 1024;
 
     private static readonly JsonDocumentOptions DocumentOptions = new() { MaxDepth = MaxDepth };
 
