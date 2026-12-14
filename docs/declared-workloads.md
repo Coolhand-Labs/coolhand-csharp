@@ -35,3 +35,7 @@ UpsertResult? t = await coolhand.UpsertTemplateAsync(new UpsertTemplateParams("q
 `PUT .../by_key/<key>` with each `/`-separated segment percent-encoded. Only the fields given are
 sent; a template's workload is flattened to `workload_id` (wins) or `workload_key`. `Created` is true
 for a 201. Keys are validated even in dry-run mode, which then returns `null`. A taken name is a 422.
+
+`Record` is the workload row, including its optional `slug` and dashboard `url` (see
+[workload-search.md](workload-search.md#slug-and-url)). A slug changes on rename, so store the `id`;
+the write path stays keyed on the key.
