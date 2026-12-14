@@ -77,6 +77,85 @@ public class ReadServicesTests
     }
 
     [Fact]
+    public async Task SearchWorkloadsExposesSlugAndUrlAndToleratesNullOrMissingOnes()
+    {
+        var api = Array("[{\"id\":\"wkl_1\",\"slug\":\"Super-Agent\",\"url\":\"https://coolhandlabs.com/c/acme/workloads/Super-Agent\"},"
+                        + "{\"id\":\"wkl_2\",\"slug\":null,\"url\":\"https://coolhandlabs.com/c/acme/workloads/wkl_2\"},{\"id\":\"wkl_3\"}]");
+        var items = (await new WorkloadService(Config(api)).SearchWorkloadsAsync()).Items;
+        Assert.Equal("Super-Agent", items[0]["slug"]!.GetValue<string>());
+        Assert.Equal("https://coolhandlabs.com/c/acme/workloads/Super-Agent", items[0]["url"]!.GetValue<string>());
+        Assert.Null(items[1]["slug"]);
+        Assert.Equal("wkl_2", items[1]["id"]!.GetValue<string>());
+        Assert.Null(items[2]["slug"]);
+        Assert.Null(items[2]["url"]);
+    }
+
+    [Fact]
+    public async Task GetWorkloadSendsTheHashidOrSlugAsThePathSegment()
+    {
+        var api = new FakeHandler
+        {
+            Responder = (_, _) => FakeHandler.Json(200,
+                "{\"id\":\"wkl_1\",\"slug\":\"Super-Agent\",\"url\":\"https://coolhandlabs.com/c/acme/workloads/Super-Agent\",\"name\":\"Super Agent\"}"),
+        };
+        var service = new WorkloadService(Config(api));
+        var bySlug = await service.GetWorkloadAsync("Super-Agent");
+        await service.GetWorkloadAsync("wkl_1");
+        await service.GetWorkloadAsync("super agent/x");
+        Assert.Equal(new[] { "/api/v2/workloads/Super-Agent", "/api/v2/workloads/wkl_1", "/api/v2/workloads/super%20agent%2Fx" },
+            api.Requests.Select(r => r.Uri.AbsolutePath));
+        Assert.All(api.Requests, r => Assert.Equal(HttpMethod.Get, r.Method));
+        Assert.Equal("wkl_1", bySlug["id"]!.GetValue<string>());
+        Assert.Equal("Super-Agent", bySlug["slug"]!.GetValue<string>());
+        Assert.Equal("https://coolhandlabs.com/c/acme/workloads/Super-Agent", bySlug["url"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task GetWorkloadParsesANullSlugAndAnOlderServerWithoutSlugOrUrl()
+    {
+        var api = new FakeHandler { Responder = (_, _) => FakeHandler.Json(200, "{\"id\":\"wkl_1\",\"slug\":null,\"name\":\"n\"}") };
+        var workload = await new WorkloadService(Config(api)).GetWorkloadAsync("wkl_1");
+        Assert.Null(workload["slug"]);
+        Assert.Null(workload["url"]);
+        api.Responder = (_, _) => FakeHandler.Json(200, "{\"id\":\"wkl_1\",\"name\":\"n\"}");
+        Assert.Null((await new WorkloadService(Config(api)).GetWorkloadAsync("wkl_1"))["slug"]);
+    }
+
+    [Fact]
+    public async Task GetWorkloadSurfacesANotFound()
+    {
+        var api = new FakeHandler { Responder = (_, _) => FakeHandler.Json(404, "{\"errors\":{\"id\":[\"not found\"]}}") };
+        var e = await Assert.ThrowsAsync<CoolhandHttpException>(() => new WorkloadService(Config(api)).GetWorkloadAsync("nope"));
+        Assert.Equal(404, e.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData(".")]
+    [InlineData("..")]
+    public void GetWorkloadRejectsABlankIdBeforeAnyRequest(string? idOrSlug)
+    {
+        var api = new FakeHandler();
+        Assert.Throws<ArgumentException>(() => { _ = new WorkloadService(Config(api)).GetWorkloadAsync(idOrSlug!); });
+        Assert.Empty(api.Requests);
+    }
+
+    [Fact]
+    public async Task UpsertWorkloadResultCarriesSlugAndUrl()
+    {
+        var api = new FakeHandler
+        {
+            Responder = (_, _) => FakeHandler.Json(201, "{\"id\":\"wkl_1\",\"slug\":\"QA\",\"url\":\"https://coolhandlabs.com/c/acme/workloads/QA\"}"),
+        };
+        var result = await new WorkloadService(Config(api)).UpsertAsync(new UpsertWorkloadParams("qa") { Name = "QA" });
+        Assert.Equal("QA", result!.Record["slug"]!.GetValue<string>());
+        Assert.Equal("https://coolhandlabs.com/c/acme/workloads/QA", result.Record["url"]!.GetValue<string>());
+        Assert.Equal("{\"name\":\"QA\"}", api.Requests.Single().Body);
+    }
+
+    [Fact]
     public async Task UpsertWorkloadSendsOnlyGivenFieldsAndEncodesEachKeySegment()
     {
         var api = new FakeHandler { Responder = (_, _) => FakeHandler.Json(201, "{\"workload\":{\"id\":\"wkl_1\"}}") };

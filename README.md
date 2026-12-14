@@ -147,6 +147,7 @@ var workloads = await coolhand.SearchWorkloadsAsync(new SearchWorkloadsParams
 {
     Metrics = new MetricsWindow { IncludeMetrics = true, DaysBack = 30 },
 });
+var workload = await coolhand.GetWorkloadAsync("Super-Agent");                  // hashid or slug; row has "slug" and "url"
 ```
 
 See [docs/template-search.md](docs/template-search.md), [docs/step-templates.md](docs/step-templates.md)

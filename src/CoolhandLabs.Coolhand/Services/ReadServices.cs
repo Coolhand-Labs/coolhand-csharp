@@ -105,7 +105,7 @@ public sealed class StepTemplateService : BaseService
     }
 }
 
-/// <summary>Workloads: list with cost/performance metrics, and upsert by key (<c>/api/v2/workloads</c>).</summary>
+/// <summary>Workloads: list with cost/performance metrics, get one by hashid or slug, and upsert by key (<c>/api/v2/workloads</c>).</summary>
 public sealed class WorkloadService : BaseService
 {
     /// <summary>Creates the service.</summary>
@@ -123,6 +123,15 @@ public sealed class WorkloadService : BaseService
         TemplateService.Metrics(q, p.Metrics).Set("page", p.Page).Set("per", p.Per);
         return ListPageAsync(q.AppendTo(ApiEndpoint), "Workload", p.Page, p.Per, ct);
     }
+
+    /// <summary>
+    /// One workload by hashid or slug, with the same fields as a list row (private API key). The id is sent
+    /// as given: the server matches a slug case-insensitively, and a slug changes if the workload is renamed,
+    /// so store the hashid.
+    /// </summary>
+    /// <exception cref="ArgumentException">If <paramref name="idOrSlug"/> is null or blank.</exception>
+    public Task<JsonNode> GetWorkloadAsync(string idOrSlug, CancellationToken ct = default) =>
+        GetJsonAsync(BuildResourceUrl(idOrSlug, "getWorkload: idOrSlug must be a non-empty string"), "Workload", ct);
 
     /// <summary>Creates or updates a workload by key (private API key); null on a dry run.</summary>
     public Task<UpsertResult?> UpsertAsync(UpsertWorkloadParams parameters, CancellationToken ct = default)
