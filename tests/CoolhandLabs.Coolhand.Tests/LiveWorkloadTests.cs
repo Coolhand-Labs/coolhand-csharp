@@ -16,7 +16,7 @@ public class LiveWorkloadTests
     {
         await using var coolhand = Client();
         var page = await coolhand.SearchWorkloadsAsync(new Models.SearchWorkloadsParams { Per = 5 });
-        if (page.Items.Count == 0) return;
+        Assert.True(page.Items.Count > 0, "the live account needs at least one workload");
 
         var listed = page.Items[0];
         var id = listed["id"]!.GetValue<string>();

@@ -16,7 +16,7 @@ fields. Both are optional, so read them defensively:
 - `slug`: the workload's per-client-unique, case-insensitive dashboard slug, or `null` for a row the
   server's slug backfill has not reached yet (and absent from a server that predates slugs).
 - `url`: the absolute dashboard link, e.g. `https://coolhandlabs.com/c/<client>/workloads/Super-Agent`
-  (absent from an older server).
+  (absent from an older server). When `slug` is `null` the link ends in the hashid instead.
 
 `GetWorkloadAsync(idOrSlug)` fetches one workload by its hashid **or** its slug, with the same fields as
 a list row. The id is sent as given (percent-encoded, no client-side resolution), a blank id throws
