@@ -180,6 +180,152 @@ public class ReadServicesTests
         Assert.Equal(401, e.StatusCode);
         Assert.Single(api.Requests);
     }
+
+    [Fact]
+    public async Task ModelCatalogIsAnonymousWithAnEmptyKey()
+    {
+        var api = Array("[{\"slug\":\"gpt-4o\"}]");
+        var models = await new ModelCatalogService(new ServiceConfig { ApiKey = "", BaseUrl = "https://coolhand.test", HttpMessageHandler = api }).SearchModelsAsync();
+        Assert.Single(models);
+        Assert.Null(api.Requests[0].Header("x-api-key"));
+        Assert.Equal("/api/v2/inference_apis", api.Requests[0].Uri.PathAndQuery);
+        await new ModelCatalogService(Config(api)).SearchModelsAsync();
+        Assert.Equal("ch_key", api.Requests[1].Header("x-api-key"));
+    }
+
+    [Fact]
+    public async Task ModelCatalogSearchEncodesFiltersAndKeepsFalse()
+    {
+        var api = Array("[]");
+        var service = new ModelCatalogService(Config(api));
+        await service.SearchModelsAsync(new SearchModelsParams
+        {
+            SourceApi = "openai", Provider = " OpenAI ", Model = "gpt", ModelType = "chat", Sort = "per_input_cost asc",
+            Capability = new[] { "vision", "tools" }, InputModality = new[] { "image" }, OutputModality = new[] { "text", " ", "audio" },
+            AvailableForBakeoff = false, IncludeDeprecated = true,
+            Predicates = new Dictionary<string, object?> { ["per_input_cost_lteq"] = 0.000001m, ["source_api_eq"] = "ignored", ["context_window_gteq"] = null },
+        });
+        await service.SearchModelsAsync(new SearchModelsParams { IncludeDeprecated = false, Capability = System.Array.Empty<string>(), Model = "  " });
+        var query = api.Requests[0].Uri.Query;
+        Assert.Contains("q%5Bsource_api_eq%5D=openai", query);
+        Assert.DoesNotContain("ignored", query);
+        Assert.Contains("q%5Bprovider_eq%5D=OpenAI", query);
+        Assert.Contains("q%5Bmodel_cont%5D=gpt", query);
+        Assert.Contains("q%5Bmodel_type_eq%5D=chat", query);
+        Assert.Contains("q%5Bs%5D=per_input_cost+asc", query);
+        Assert.Contains("q%5Bper_input_cost_lteq%5D=0.000001", query);
+        Assert.DoesNotContain("context_window_gteq", query);
+        Assert.Contains("capability=vision%2Ctools", query);
+        Assert.Contains("input_modality=image", query);
+        Assert.Contains("output_modality=text%2Caudio", query);
+        Assert.Contains("available_for_bakeoff=false", query);
+        Assert.Contains("include_deprecated=true", query);
+        Assert.Equal("?include_deprecated=false", api.Requests[1].Uri.Query);
+    }
+
+    [Fact]
+    public void ModelCatalogRejectsBadPredicatesBeforeAnyRequest()
+    {
+        var api = Array();
+        var service = new ModelCatalogService(Config(api));
+        Assert.Throws<ArgumentException>(() => { _ = service.SearchModelsAsync(new SearchModelsParams { Predicates = new Dictionary<string, object?> { [" "] = 1 } }); });
+        Assert.Throws<ArgumentException>(() => { _ = service.SearchModelsAsync(new SearchModelsParams { Predicates = new Dictionary<string, object?> { ["source_api_in"] = new[] { "openai" } } }); });
+        Assert.Empty(api.Requests);
+    }
+
+    [Fact]
+    public async Task ModelCatalogSkipsBlankPredicateValues()
+    {
+        var api = Array("[]");
+        await new ModelCatalogService(Config(api)).SearchModelsAsync(new SearchModelsParams
+        {
+            Predicates = new Dictionary<string, object?> { ["display_name_cont"] = "  ", [" source_api_eq "] = " openai " },
+            SourceApi = "anthropic",
+        });
+        Assert.Equal("?q%5Bsource_api_eq%5D=anthropic", api.Requests.Single().Uri.Query);
+    }
+
+    [Fact]
+    public async Task ModelCatalogRejectsABadKeyRatherThanRetryingAnonymously()
+    {
+        var api = new FakeHandler { Responder = (_, _) => FakeHandler.Json(401, "{}") };
+        var e = await Assert.ThrowsAsync<CoolhandHttpException>(() => new ModelCatalogService(Config(api)).SearchModelsAsync());
+        Assert.Equal(401, e.StatusCode);
+        Assert.Single(api.Requests);
+        Assert.Equal("ch_key", api.Requests[0].Header("x-api-key"));
+    }
+
+    [Fact]
+    public async Task ModelCatalogReturnsTheBareArray()
+    {
+        var api = Array("[{\"slug\":\"gpt-4o\",\"source_api\":\"openai\"},{\"slug\":\"o3\"}]");
+        var models = await new ModelCatalogService(Config(api)).SearchModelsAsync();
+        Assert.Equal(2, models.Count);
+        Assert.Equal("openai", models[0]["source_api"]!.GetValue<string>());
+        Assert.Equal("", api.Requests[0].Uri.Query);
+    }
+
+    [Fact]
+    public async Task ModelCatalogSearchRejectsANonArrayBody()
+    {
+        var api = Array("{\"error\":\"nope\"}");
+        await Assert.ThrowsAsync<CoolhandException>(() => new ModelCatalogService(Config(api)).SearchModelsAsync());
+    }
+
+    [Fact]
+    public async Task ModelCatalogSearchSurfacesABadFilterAndTheRateLimit()
+    {
+        var api = new FakeHandler { Responder = (_, _) => FakeHandler.Json(400, "{\"error\":\"bad filter\"}") };
+        var service = new ModelCatalogService(Config(api));
+        Assert.Equal(400, (await Assert.ThrowsAsync<CoolhandHttpException>(() => service.SearchModelsAsync())).StatusCode);
+        api.Responder = (_, _) => FakeHandler.Json(429, "{}");
+        Assert.Equal(429, (await Assert.ThrowsAsync<CoolhandHttpException>(() => service.SearchModelsAsync())).StatusCode);
+    }
+
+    [Fact]
+    public async Task ModelCatalogGetsOneModelBySlug()
+    {
+        var api = new FakeHandler { Responder = (_, _) => FakeHandler.Json(200, "{\"slug\":\"gpt-4o\",\"pricing_tiers\":[]}") };
+        var model = await new ModelCatalogService(Config(api)).GetModelAsync("gpt-4o");
+        Assert.Equal("gpt-4o", model["slug"]!.GetValue<string>());
+        Assert.Equal("/api/v2/inference_apis/gpt-4o", api.Requests.Single().Uri.AbsolutePath);
+    }
+
+    [Fact]
+    public async Task ModelCatalogSearchRowSlugFeedsGetModel()
+    {
+        var api = new FakeHandler
+        {
+            Responder = (request, _) => request.RequestUri!.AbsolutePath == "/api/v2/inference_apis"
+                ? FakeHandler.Json(200, "[{\"slug\":\"gpt-4o\",\"source_api\":\"openai\"},{\"slug\":\"o3\"}]")
+                : FakeHandler.Json(200, "{\"slug\":\"o3\",\"pricing_tiers\":[]}"),
+        };
+        var service = new ModelCatalogService(Config(api));
+        var rows = await service.SearchModelsAsync();
+        var model = await service.GetModelAsync(rows[1]["slug"]!.GetValue<string>());
+        Assert.Equal("o3", model["slug"]!.GetValue<string>());
+        Assert.Equal(new[] { "/api/v2/inference_apis", "/api/v2/inference_apis/o3" }, api.Requests.Select(r => r.Uri.AbsolutePath).ToArray());
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData(".")]
+    [InlineData("..")]
+    public void ModelCatalogRejectsABlankSlugBeforeAnyRequest(string slug)
+    {
+        var api = Array();
+        Assert.Throws<ArgumentException>(() => { _ = new ModelCatalogService(Config(api)).GetModelAsync(slug); });
+        Assert.Empty(api.Requests);
+    }
+
+    [Fact]
+    public async Task ModelCatalogMissingModelIsA404()
+    {
+        var api = new FakeHandler { Responder = (_, _) => FakeHandler.Json(404, "{\"error\":\"not found\"}") };
+        var e = await Assert.ThrowsAsync<CoolhandHttpException>(() => new ModelCatalogService(Config(api)).GetModelAsync("nope"));
+        Assert.Equal(404, e.StatusCode);
+    }
 }
 
 public class WriteServicesTests

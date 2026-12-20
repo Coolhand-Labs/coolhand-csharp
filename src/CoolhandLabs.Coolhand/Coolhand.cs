@@ -55,6 +55,7 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
         ClientFileService = new ClientFileService(config);
         LlmReferenceService = new LlmReferenceService(config);
         HelpCenterDocsService = new HelpCenterDocsService(config);
+        ModelCatalogService = new ModelCatalogService(config);
         OptimizationFeedbackLinkService = new OptimizationFeedbackLinkService(config);
         McpService = new McpService(config);
         UrlFilters.WarnOnGlobLikePatterns(options.ExcludeApiPatterns);
@@ -379,6 +380,15 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
     /// <summary>The help center sections.</summary>
     public Task<IReadOnlyList<JsonNode>> ListHelpCategoriesAsync(CancellationToken ct = default) => HelpCenterDocsService.ListHelpCategoriesAsync(ct);
 
+    // ------------------------------------------------------------------ model catalog
+
+    /// <summary>Searches the public model and pricing catalog (sends this client's key).</summary>
+    public Task<IReadOnlyList<JsonNode>> SearchModelsAsync(SearchModelsParams? parameters = null, CancellationToken ct = default) =>
+        ModelCatalogService.SearchModelsAsync(parameters, ct);
+
+    /// <summary>One catalog model by slug, with its full pricing record.</summary>
+    public Task<JsonNode> GetModelAsync(string slug, CancellationToken ct = default) => ModelCatalogService.GetModelAsync(slug, ct);
+
     // ------------------------------------------------------------------ monitoring
 
     /// <summary>Headers as they would be logged (credentials redacted).</summary>
@@ -437,6 +447,8 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
     public LlmReferenceService LlmReferenceService { get; }
     /// <summary>Help center.</summary>
     public HelpCenterDocsService HelpCenterDocsService { get; }
+    /// <summary>Model and pricing catalog.</summary>
+    public ModelCatalogService ModelCatalogService { get; }
     /// <summary>Optimization feedback links.</summary>
     public OptimizationFeedbackLinkService OptimizationFeedbackLinkService { get; }
     /// <summary>Coolhand's MCP endpoint.</summary>

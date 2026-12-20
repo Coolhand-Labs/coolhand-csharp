@@ -211,6 +211,33 @@ public sealed record SearchHelpArticlesParams
     public int? PerPage { get; init; }
 }
 
+/// <summary>Filters for <c>SearchModelsAsync</c>; unset properties are not sent.</summary>
+public sealed record SearchModelsParams
+{
+    /// <summary>Exact source API, e.g. <c>openai</c> (sent as <c>q[source_api_eq]</c>).</summary>
+    public string? SourceApi { get; init; }
+    /// <summary>Exact provider (sent as <c>q[provider_eq]</c>).</summary>
+    public string? Provider { get; init; }
+    /// <summary>Substring of the model name (sent as <c>q[model_cont]</c>).</summary>
+    public string? Model { get; init; }
+    /// <summary>Exact model type (sent as <c>q[model_type_eq]</c>).</summary>
+    public string? ModelType { get; init; }
+    /// <summary>Ransack sort, e.g. <c>per_input_cost asc</c> (sent as <c>q[s]</c>).</summary>
+    public string? Sort { get; init; }
+    /// <summary>Required capabilities, sent comma-joined as <c>capability</c>.</summary>
+    public IReadOnlyList<string>? Capability { get; init; }
+    /// <summary>Required input modalities, sent comma-joined as <c>input_modality</c>.</summary>
+    public IReadOnlyList<string>? InputModality { get; init; }
+    /// <summary>Required output modalities, sent comma-joined as <c>output_modality</c>.</summary>
+    public IReadOnlyList<string>? OutputModality { get; init; }
+    /// <summary>Only models available for bake-offs; <c>false</c> is sent as <c>false</c>.</summary>
+    public bool? AvailableForBakeoff { get; init; }
+    /// <summary>The server includes deprecated models by default; <c>false</c> hides them and is sent as <c>false</c>.</summary>
+    public bool? IncludeDeprecated { get; init; }
+    /// <summary>Other Ransack predicates sent as <c>q[&lt;name&gt;]</c>, e.g. <c>["per_input_cost_lteq"] = 0.000001m</c>.</summary>
+    public IReadOnlyDictionary<string, object?>? Predicates { get; init; }
+}
+
 /// <summary>Filters for <c>ListClientFilesAsync</c>.</summary>
 public sealed record ListClientFilesParams
 {

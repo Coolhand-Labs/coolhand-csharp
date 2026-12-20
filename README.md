@@ -162,6 +162,18 @@ var article = await helpCenter.GetHelpArticleAsync(articles.Items[0]["slug"]!.Ge
 
 See [docs/help-center.md](docs/help-center.md).
 
+## Reading the Model Catalog
+
+```csharp
+var catalog = new ModelCatalogService();                         // no key needed; 1 request/minute anonymously
+var models = await catalog.SearchModelsAsync(new SearchModelsParams { SourceApi = "openai", Capability = new[] { "vision" } });
+var model = await catalog.GetModelAsync(models[0]["slug"]!.GetValue<string>());
+```
+
+Anonymous callers are limited to 1 request per minute per IP; only a private API key lifts the limit (a
+public key does not). The whole catalog comes back in one call, so cache the result. See
+[docs/model-catalog.md](docs/model-catalog.md).
+
 ## Reading Referenced Files
 
 ```csharp
@@ -266,6 +278,8 @@ request. Cancelling a `CancellationToken` you passed always throws `OperationCan
 - **Collector string and User-Agent** are `coolhand-csharp-<version>-<method>` and
   `coolhand-csharp/<version>`.
 - **`LlmRequestLogId`** is a string; a legacy integer id goes in `LlmRequestLogNumericId`.
+- **Model catalog filters** (`SearchModelsAsync`) are trimmed, and blank ones are not sent; node sends
+  named strings as given and trims only list items.
 - **Logging** goes through `CoolhandLog.Sink` instead of `console`.
 
 ## Security
@@ -289,6 +303,7 @@ request. Cancelling a `CancellationToken` you passed always throws `OperationCan
 - [Reading Workloads](docs/workload-search.md)
 - [Reading Referenced Files](docs/llm-reference-search.md)
 - [Reading the Help Center](docs/help-center.md)
+- [Reading the Model Catalog](docs/model-catalog.md)
 - [Linking Feedback to an Optimization](docs/feedback-links.md)
 - [Declared Workloads and Templates](docs/declared-workloads.md)
 - [Client Files](docs/client-file-upload.md)
