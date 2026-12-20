@@ -65,6 +65,108 @@ public class ExperimentServiceTests
     }
 
     [Fact]
+    public async Task ListSendsQAmongTheOtherFiltersAndEncodesIt()
+    {
+        var api = Answer(200, "[]");
+        await new ExperimentService(Config(api)).ListExperimentsAsync(new ListExperimentsParams { Status = "running", Q = "a b&c#d", Page = 1 });
+        Assert.Equal("/api/v2/experiments?status=running&q=a+b%26c%23d&page=1", api.Requests.Single().Uri.PathAndQuery);
+    }
+
+    [Fact]
+    public async Task ListLeavesLiveOffTheListedArms()
+    {
+        var experiment = (await new ExperimentService(Config(Answer(200, "[" + Summary + "]"))).ListExperimentsAsync()).Items.Single();
+        Assert.All(experiment.Arms, arm => Assert.Null(arm.Live));
+    }
+
+    private const string FullLive =
+        "{\"as_of\":\"2026-12-09T14:02:31Z\",\"exposures\":120,\"first_exposure_at\":\"2026-12-01T09:20:00Z\",\"latest_exposure_at\":\"2026-12-09T13:59:12Z\","
+        + "\"calls\":118,\"failures\":3,\"cost\":{\"n\":112,\"total\":0.4704,\"mean\":0.0042,\"coverage\":0.9739},"
+        + "\"latency_ms\":{\"n\":115,\"total\":212750,\"mean\":1850,\"coverage\":1}}";
+
+    private const string EmptyLive =
+        "{\"as_of\":\"2026-12-09T14:02:31Z\",\"exposures\":null,\"first_exposure_at\":null,\"latest_exposure_at\":null,\"calls\":0,\"failures\":0,"
+        + "\"cost\":{\"n\":0,\"total\":null,\"mean\":null,\"coverage\":null},\"latency_ms\":{\"n\":0,\"total\":null,\"mean\":null,\"coverage\":null}}";
+
+    private static string DetailWithLive(params string[] lives) =>
+        Summary.Replace(Arms, "[" + string.Join(",", lives.Select((live, i) =>
+            "{\"key\":\"arm" + i + "\",\"name\":\"Arm\",\"role\":\"" + (i == 0 ? "champion" : "challenger") + "\",\"arm_type\":\"template\",\"template_id\":null,\"declared\":null,\"live\":" + live + "}")) + "]");
+
+    [Fact]
+    public async Task GetReadsEachArmsLiveTraffic()
+    {
+        var experiment = await new ExperimentService(Config(Answer(200, DetailWithLive(FullLive, EmptyLive)))).GetExperimentAsync("exp_1");
+        Assert.Equal(
+            new ExperimentArmLive("2026-12-09T14:02:31Z", 120, "2026-12-01T09:20:00Z", "2026-12-09T13:59:12Z", 118, 3,
+                new ExperimentLiveStat(112, 0.4704, 0.0042, 0.9739), new ExperimentLiveStat(115, 212750, 1850, 1)),
+            experiment.Arms[0].Live);
+        Assert.Equal("arm0", experiment.Arms[0].Key);
+        Assert.NotNull(experiment.Raw["arms"]![0]!["live"]);
+    }
+
+    [Fact]
+    public async Task LiveKeepsTheNullableFieldsNullAndZeroExposuresDistinctFromNull()
+    {
+        var live = (await new ExperimentService(Config(Answer(200, DetailWithLive(EmptyLive)))).GetExperimentAsync("exp_1")).Arms[0].Live!;
+        Assert.Null(live.Exposures);
+        Assert.Null(live.FirstExposureAt);
+        Assert.Null(live.LatestExposureAt);
+        Assert.Equal(0, live.Calls);
+        Assert.Equal(new ExperimentLiveStat(0, null, null, null), live.Cost);
+        Assert.Equal(new ExperimentLiveStat(0, null, null, null), live.LatencyMs);
+
+        var zero = (await new ExperimentService(Config(Answer(200, DetailWithLive(EmptyLive.Replace("\"exposures\":null", "\"exposures\":0")))))
+            .GetExperimentAsync("exp_1")).Arms[0].Live!;
+        Assert.Equal(0, zero.Exposures);
+    }
+
+    [Fact]
+    public async Task LiveIsNullWhenTheServerLeavesOutARequiredField()
+    {
+        var experiment = await new ExperimentService(Config(Answer(200, DetailWithLive(FullLive.Replace("\"calls\":118,", ""), "{}", "null")))).GetExperimentAsync("exp_1");
+        Assert.All(experiment.Arms, arm => Assert.Null(arm.Live));
+    }
+
+    [Theory]
+    [InlineData("\"cost\":{\"n\":112,\"total\":0.4704,\"mean\":0.0042,\"coverage\":0.9739},", "")]
+    [InlineData("\"latency_ms\":{\"n\":115,\"total\":212750,\"mean\":1850,\"coverage\":1}", "\"latency_ms\":\"n/a\"")]
+    [InlineData("\"cost\":{\"n\":112,", "\"cost\":{")]
+    [InlineData("\"calls\":118", "\"calls\":118.5")]
+    public async Task LiveIsNullWhenACostOrLatencyStatOrACountIsMissingOrMalformed(string find, string replacement)
+    {
+        Assert.Contains(find, FullLive);
+        var experiment = await new ExperimentService(Config(Answer(200, DetailWithLive(FullLive.Replace(find, replacement))))).GetExperimentAsync("exp_1");
+        Assert.Null(experiment.Arms[0].Live);
+    }
+
+    [Fact]
+    public async Task LiveKeepsFieldsTheDefinitionDoesNotDeclareInRaw()
+    {
+        var extended = FullLive.Replace("\"calls\":118", "\"p95_ms\":4100,\"calls\":118").Replace("\"cost\":{", "\"cost\":{\"currency\":\"USD\",");
+        var experiment = await new ExperimentService(Config(Answer(200, DetailWithLive(extended)))).GetExperimentAsync("exp_1");
+        Assert.Equal(118, experiment.Arms[0].Live!.Calls);
+        Assert.Equal(4100, (int)experiment.Raw["arms"]![0]!["live"]!["p95_ms"]!);
+        Assert.Equal("USD", (string)experiment.Raw["arms"]![0]!["live"]!["cost"]!["currency"]!);
+    }
+
+    [Fact]
+    public async Task LiveIsOnEveryDetailShapedResponse()
+    {
+        var detail = DetailWithLive(FullLive, EmptyLive);
+        var api = Answer(200, detail);
+        var service = new ExperimentService(Config(api));
+        var byKey = await service.GetExperimentByKeyAsync("checkout-copy");
+        api.Responder = (_, _) => FakeHandler.Json(201, detail);
+        var registered = await service.RegisterExperimentAsync(new RegisterExperimentParams("checkout-copy", "n", DateTimeOffset.UtcNow.AddDays(1),
+            new[] { new RegisterExperimentArm("arm0", "champion"), new RegisterExperimentArm("arm1", "challenger") }));
+        api.Responder = (_, _) => FakeHandler.Json(200, detail);
+        var updated = await service.UpdateExperimentAsync("exp_1", new UpdateExperimentParams { Name = "n2" });
+        Assert.Equal(118, byKey.Arms[0].Live!.Calls);
+        Assert.Equal(118, registered!.Arms[0].Live!.Calls);
+        Assert.Equal(118, updated!.Arms[0].Live!.Calls);
+    }
+
+    [Fact]
     public async Task ListWithoutParamsSendsNoQueryAndAnUnknownFilterIsA422()
     {
         var api = Answer(200, "[]");

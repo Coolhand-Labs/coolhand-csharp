@@ -61,6 +61,10 @@ public sealed record SearchLogsParams
     public string? SourceApplication { get; init; }
     /// <summary>Project path (metadata convention).</summary>
     public string? ProjectPath { get; init; }
+    /// <summary>Only logs tagged into this A/B test (<c>metadata.coolhand_declared.experiment_key</c>).</summary>
+    public string? ExperimentKey { get; init; }
+    /// <summary>Only logs tagged into this experiment arm (<c>metadata.coolhand_declared.arm</c>); without <see cref="ExperimentKey"/> it matches that arm in every experiment.</summary>
+    public string? ExperimentArm { get; init; }
     /// <summary>Only logs not matched to a template.</summary>
     public bool? UnmatchedOnly { get; init; }
     /// <summary>Rolling lookback in days.</summary>

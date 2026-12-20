@@ -128,17 +128,25 @@ public class LoggingServiceTests
         {
             TemplateId = "t", WorkloadId = "w", SystemPromptContains = "s", UserPromptContains = "u", ErrorContains = "rate limit",
             Model = "gpt-4", SourceApi = "openai", SourceApiResult = "failed", SourceApplication = "app", ProjectPath = "/p",
-            UnmatchedOnly = true, DaysBack = 7, Since = new DateTimeOffset(2026, 9, 1, 0, 0, 0, TimeSpan.Zero),
+            ExperimentKey = "TicketTriage#call/haiku", ExperimentArm = "challenger", UnmatchedOnly = true, DaysBack = 7, Since = new DateTimeOffset(2026, 9, 1, 0, 0, 0, TimeSpan.Zero),
             Until = new DateTimeOffset(2026, 9, 2, 0, 0, 0, TimeSpan.Zero), MinCost = 0.5m, Order = "cost_desc", IncludePrompts = false,
             Sort = "created_at desc", Page = 2, Per = 10, IncludeTotal = true,
         });
         Assert.Equal("?template_id=t&workload_id=w&system_prompt_contains=s&user_prompt_contains=u&error_contains=rate+limit&model=gpt-4"
-                     + "&source_api=openai&source_api_result=failed&source_application=app&project_path=%2Fp&unmatched_only=true&days_back=7"
+                     + "&source_api=openai&source_api_result=failed&source_application=app&project_path=%2Fp&experiment_key=TicketTriage%23call%2Fhaiku&experiment_arm=challenger&unmatched_only=true&days_back=7"
                      + "&since=2026-09-01T00%3A00%3A00.000Z&until=2026-09-02T00%3A00%3A00.000Z&min_cost=0.5&order=cost_desc"
                      + "&include_prompts=false&q%5Bs%5D=created_at+desc&page=2&per=10&include_total=true",
             api.Requests.Single().Uri.Query);
         Assert.Equal("l1", page.Items.Single()["id"]!.GetValue<string>());
         Assert.Equal(1, page.Pagination.TotalCount);
+    }
+
+    [Fact]
+    public async Task SearchLogsFiltersByExperimentArmAlone()
+    {
+        var api = new FakeHandler { Responder = (_, _) => FakeHandler.Json(200, "[]") };
+        await Service(api).SearchLogsAsync(new SearchLogsParams { ExperimentArm = "challenger" });
+        Assert.Equal("?experiment_arm=challenger", api.Requests.Single().Uri.Query);
     }
 
     [Fact]

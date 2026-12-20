@@ -210,4 +210,44 @@ public class ExperimentsLiveTests
         Assert.Equal(422, (await Assert.ThrowsAsync<CoolhandHttpException>(() =>
             service.UpdateExperimentAsync(registered.Id!, new UpdateExperimentParams { Status = "concluded" }))).StatusCode);
     }
+
+    [LiveFact]
+    public async Task SearchesTheListWithQAndLeavesLiveOffTheListedArms()
+    {
+        var service = new ExperimentService(Config(LiveFactAttribute.ApiKey));
+        var summary = (await service.ListExperimentsAsync(new ListExperimentsParams { Per = 1 })).Items.FirstOrDefault()
+            ?? throw new InvalidOperationException("The live client has no experiments to read; this test does not create one.");
+        var found = await service.ListExperimentsAsync(new ListExperimentsParams { Q = summary.Key!.ToUpperInvariant() });
+        Assert.Contains(found.Items, e => e.Id == summary.Id);
+        Assert.All(found.Items.SelectMany(e => e.Arms), arm => Assert.Null(arm.Live));
+        Assert.Empty((await service.ListExperimentsAsync(new ListExperimentsParams { Q = "no-such-experiment-" + Hex(6) })).Items);
+    }
+
+    [LiveFact]
+    public async Task ReturnsEachArmsLiveTrafficOnTheDetailByIdAndByKey()
+    {
+        var service = new ExperimentService(Config(LiveFactAttribute.ApiKey));
+        var summary = (await service.ListExperimentsAsync(new ListExperimentsParams { Per = 1 })).Items.FirstOrDefault()
+            ?? throw new InvalidOperationException("The live client has no experiments to read; this test does not create one.");
+        foreach (var detail in new[] { await service.GetExperimentAsync(summary.Id!), await service.GetExperimentByKeyAsync(summary.Key!) })
+        {
+            Assert.NotEmpty(detail.Arms);
+            foreach (var live in detail.Arms.Select(arm => arm.Live))
+            {
+                Assert.NotNull(live);
+                Assert.False(string.IsNullOrEmpty(live!.AsOf));
+                Assert.True(live.Calls >= live.Failures);
+            }
+        }
+    }
+
+    [LiveFact]
+    public async Task FiltersLogsByExperimentKeyAndArm()
+    {
+        var logging = new LoggingService(Config(LiveFactAttribute.ApiKey) with { Silent = true });
+        var unknown = FreshKey();
+        Assert.Empty((await logging.SearchLogsAsync(new SearchLogsParams { ExperimentKey = unknown })).Items);
+        Assert.Empty((await logging.SearchLogsAsync(new SearchLogsParams { ExperimentKey = unknown, ExperimentArm = "challenger" })).Items);
+        Assert.Empty((await logging.SearchLogsAsync(new SearchLogsParams { ExperimentArm = "no-such-arm-" + Hex(6) })).Items);
+    }
 }

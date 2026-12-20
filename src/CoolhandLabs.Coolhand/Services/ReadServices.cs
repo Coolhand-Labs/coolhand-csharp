@@ -257,6 +257,7 @@ public sealed class ExperimentService : BaseService
             .Set("origin", p.Origin)
             .Set("kind", p.Kind)
             .Set("workload_id", p.WorkloadId)
+            .Set("q", p.Q)
             .Set("page", p.Page)
             .Set("per", p.Per);
         var page = await ListPageAsync(q.AppendTo(ApiEndpoint), "Experiment", p.Page, p.Per, ct).ConfigureAwait(false);

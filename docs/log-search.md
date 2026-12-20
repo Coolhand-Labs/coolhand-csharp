@@ -13,6 +13,7 @@ response.
 | `SystemPromptContains`, `UserPromptContains` | `system_prompt_contains`, `user_prompt_contains` | substrings |
 | `ErrorContains` | `error_contains` | case-insensitive substring of a failed request's error text |
 | `Model`, `SourceApi`, `SourceApiResult`, `SourceApplication`, `ProjectPath` | same names, snake_case | |
+| `ExperimentKey`, `ExperimentArm` | `experiment_key`, `experiment_arm` | only logs tagged into this A/B test (`metadata.coolhand_declared.experiment_key`) or arm (`metadata.coolhand_declared.arm`); `ExperimentArm` without `ExperimentKey` matches that arm in every experiment |
 | `UnmatchedOnly` | `unmatched_only` | only logs matched to no template |
 | `DaysBack`, `Since`, `Until` | `days_back`, `since`, `until` | `Since`/`Until` replace `DaysBack`; sent as ISO-8601 UTC |
 | `MinCost`, `Order` | `min_cost`, `order` | `Order = "cost_desc"`; both limited to priceable logs |
