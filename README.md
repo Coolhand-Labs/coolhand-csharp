@@ -171,6 +171,12 @@ var sessions = await coolhand.ListReferencedFileSessionsAsync(new ListReferenced
 
 See [docs/llm-reference-search.md](docs/llm-reference-search.md).
 
+### Read Optimizations
+
+`ListOptimizationsAsync` and `GetOptimizationAsync` read Coolhand's recommendations, including how each
+one ended (`CompletionSource`, `CompletedAt`, `DismissedAt`). Private API key required. See
+[docs/optimizations.md](docs/optimizations.md).
+
 ### Link Feedback to an Optimization
 
 `LinkFeedbackAsync`, `BulkLinkFeedbackAsync` (batches of 100) and `UnlinkFeedbackAsync` attach
@@ -261,8 +267,9 @@ request. Cancelling a `CancellationToken` you passed always throws `OperationCan
 - **Declared context uses `AsyncLocal<T>`**, so it flows across `await` and into tasks started inside
   the block, like `AsyncLocalStorage`.
 - **Read results are `System.Text.Json.Nodes.JsonNode`** (as coolhand-java uses Jackson's
-  `JsonNode`), plus typed `FeedbackResponse`, `LogResponse`, `ClientFile` and friends where node has
-  named interfaces.
+  `JsonNode`), plus typed `FeedbackResponse`, `LogResponse`, `ClientFile`, `Optimization` and friends where node has
+  named interfaces. `ListOptimizationsAsync` returns a `Page<Optimization>` where node returns
+  `{ optimizations, pagination }`.
 - **Collector string and User-Agent** are `coolhand-csharp-<version>-<method>` and
   `coolhand-csharp/<version>`.
 - **`LlmRequestLogId`** is a string; a legacy integer id goes in `LlmRequestLogNumericId`.
@@ -289,6 +296,7 @@ request. Cancelling a `CancellationToken` you passed always throws `OperationCan
 - [Reading Workloads](docs/workload-search.md)
 - [Reading Referenced Files](docs/llm-reference-search.md)
 - [Reading the Help Center](docs/help-center.md)
+- [Reading Optimizations](docs/optimizations.md)
 - [Linking Feedback to an Optimization](docs/feedback-links.md)
 - [Declared Workloads and Templates](docs/declared-workloads.md)
 - [Client Files](docs/client-file-upload.md)

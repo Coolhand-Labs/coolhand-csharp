@@ -55,6 +55,7 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
         ClientFileService = new ClientFileService(config);
         LlmReferenceService = new LlmReferenceService(config);
         HelpCenterDocsService = new HelpCenterDocsService(config);
+        OptimizationService = new OptimizationService(config);
         OptimizationFeedbackLinkService = new OptimizationFeedbackLinkService(config);
         McpService = new McpService(config);
         UrlFilters.WarnOnGlobLikePatterns(options.ExcludeApiPatterns);
@@ -346,6 +347,14 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
 
     // ------------------------------------------------------------------ optimization links
 
+    /// <summary>Lists optimizations, highest impact first by default (private API key).</summary>
+    public Task<Page<Optimization>> ListOptimizationsAsync(ListOptimizationsParams? parameters = null, CancellationToken ct = default) =>
+        OptimizationService.ListOptimizationsAsync(parameters, ct);
+
+    /// <summary>One optimization by hashid, with <c>AgentInstructions</c> while it is proposed (private API key).</summary>
+    public Task<OptimizationDetail> GetOptimizationAsync(string id, CancellationToken ct = default) =>
+        OptimizationService.GetOptimizationAsync(id, ct);
+
     /// <summary>Links feedback to an optimization (private API key); null on a dry run.</summary>
     public Task<OptimizationFeedbackLink?> LinkFeedbackAsync(string optimizationId, string feedbackId, CancellationToken ct = default) =>
         OptimizationFeedbackLinkService.LinkFeedbackAsync(optimizationId, feedbackId, ct);
@@ -437,6 +446,8 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
     public LlmReferenceService LlmReferenceService { get; }
     /// <summary>Help center.</summary>
     public HelpCenterDocsService HelpCenterDocsService { get; }
+    /// <summary>Optimizations (read-only).</summary>
+    public OptimizationService OptimizationService { get; }
     /// <summary>Optimization feedback links.</summary>
     public OptimizationFeedbackLinkService OptimizationFeedbackLinkService { get; }
     /// <summary>Coolhand's MCP endpoint.</summary>
