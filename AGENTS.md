@@ -21,8 +21,10 @@ XML docs for the public API, so an undocumented public member fails the build. A
 green CI run.
 
 The tests never touch the network, except one loopback round trip through `HttpListener`
-(`RealSocketTests`). `tests/.../Support/Fakes.cs` has `FakeHandler`, an in-process stand-in for both
-the LLM provider and the Coolhand API, and the tests assert the JSON actually posted.
+(`RealSocketTests`) and the `[LiveFact]` tests, which skip unless `COOLHAND_LIVE_BASE_URL` and
+`COOLHAND_LIVE_API_KEY` are both set, so the gate and CI stay offline. `tests/.../Support/Fakes.cs` has
+`FakeHandler`, an in-process stand-in for both the LLM provider and the Coolhand API, and the tests
+assert the JSON actually posted.
 
 ## Pull requests
 

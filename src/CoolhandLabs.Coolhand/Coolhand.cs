@@ -52,6 +52,7 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
         TemplateService = new TemplateService(config);
         StepTemplateService = new StepTemplateService(config);
         WorkloadService = new WorkloadService(config);
+        ApprenticeComparisonService = new ApprenticeComparisonService(config);
         ClientFileService = new ClientFileService(config);
         LlmReferenceService = new LlmReferenceService(config);
         HelpCenterDocsService = new HelpCenterDocsService(config);
@@ -316,6 +317,13 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
     public Task<UpsertResult?> UpsertTemplateAsync(UpsertTemplateParams parameters, CancellationToken ct = default) =>
         TemplateService.UpsertAsync(parameters, ct);
 
+    // ------------------------------------------------------------------ apprentice comparison
+
+    /// <summary>Compares a Squishling apprentice with its Ruby champion from what people did with the champion's answers (private API key).</summary>
+    public Task<ApprenticeComparisonResponse> GetApprenticeComparisonAsync(ApprenticeComparisonParams? parameters = null,
+        CancellationToken ct = default) =>
+        ApprenticeComparisonService.GetApprenticeComparisonAsync(parameters, ct);
+
     // ------------------------------------------------------------------ referenced files
 
     /// <summary>Files your logged requests reference, one row per path (private API key).</summary>
@@ -431,6 +439,8 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
     public StepTemplateService StepTemplateService { get; }
     /// <summary>Workloads.</summary>
     public WorkloadService WorkloadService { get; }
+    /// <summary>Apprentice comparison.</summary>
+    public ApprenticeComparisonService ApprenticeComparisonService { get; }
     /// <summary>Client files.</summary>
     public ClientFileService ClientFileService { get; }
     /// <summary>Referenced files.</summary>
