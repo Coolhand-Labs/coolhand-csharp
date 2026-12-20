@@ -173,6 +173,23 @@ public sealed record SearchWorkloadsParams
     public int? Per { get; init; }
 }
 
+/// <summary>Filters for <c>ListExperimentsAsync</c>, sent as the wire's snake_case query parameters.</summary>
+public sealed record ListExperimentsParams
+{
+    /// <summary><c>running</c>, <c>concluded</c> or <c>cancelled</c>.</summary>
+    public string? Status { get; init; }
+    /// <summary><c>detected</c>, <c>bakeoff</c>, <c>api</c>, <c>admin</c> or <c>squishling</c>.</summary>
+    public string? Origin { get; init; }
+    /// <summary><c>model</c>, <c>temperature</c>, <c>provider</c>, <c>mixed</c>, <c>prompt</c>, <c>bakeoff</c> or <c>custom</c>.</summary>
+    public string? Kind { get; init; }
+    /// <summary>Workload hashid (sent as <c>workload_id</c>); one that isn't yours is a 422.</summary>
+    public string? WorkloadId { get; init; }
+    /// <summary>Page number (1-based).</summary>
+    public int? Page { get; init; }
+    /// <summary>Page size (server default 25, max 100).</summary>
+    public int? Per { get; init; }
+}
+
 /// <summary>Filters for <c>SearchReferencedFilesAsync</c> (last 90 days).</summary>
 public sealed record SearchReferencedFilesParams
 {

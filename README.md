@@ -5,8 +5,8 @@ analytics platform: OpenAI, Anthropic, Google AI (Gemini), Vertex AI, Azure Open
 Services and AI Foundry, Amazon Bedrock, GitHub Models, OpenRouter, OpenCode, Cloudflare AI
 Gateway, DeepSeek, Mistral, Perplexity, xAI, Cohere, Ollama, ElevenLabs, TypeSafe Jev and more.
 Capture works with any `HttpClient`, with `IHttpClientFactory`, and with the official Anthropic C#
-SDK, and the same client submits feedback, declares workloads and reads logs, feedback, templates
-and workloads back.
+SDK, and the same client submits feedback, declares workloads and reads logs, feedback, templates,
+workloads and experiments back.
 
 `coolhand-csharp` is the .NET member of the Coolhand SDK family. Its behaviour, wire format,
 provider patterns and redaction follow [coolhand-node](https://github.com/Coolhand-Labs/coolhand-node)
@@ -162,6 +162,15 @@ var article = await helpCenter.GetHelpArticleAsync(articles.Items[0]["slug"]!.Ge
 
 See [docs/help-center.md](docs/help-center.md).
 
+## Reading Experiments
+
+```csharp
+var experiments = await coolhand.ListExperimentsAsync(new ListExperimentsParams { Status = "running" });
+var experiment = await coolhand.GetExperimentAsync(experiments.Items[0].Id!);   // Result.Metrics is null until evaluated
+```
+
+See [docs/experiments.md](docs/experiments.md).
+
 ## Reading Referenced Files
 
 ```csharp
@@ -245,8 +254,10 @@ Pass it as `PatternsFile`. The rules (`domains`, `paths`, `requiresPathMatch`, `
 Write methods (`LogRequestAsync`, `CreateFeedbackAsync`, `UploadClientFileAsync`) never throw for
 API or network failures; they return `null` and log the error. Read and admin methods throw
 `CoolhandHttpException` (with `StatusCode`) on a non-2xx response and `CoolhandException` on network
-failures, redirects and non-JSON bodies. Invalid arguments throw `ArgumentException` before any
-request. Cancelling a `CancellationToken` you passed always throws `OperationCanceledException`.
+failures, redirects and non-JSON bodies. Typed reads (`ListExperimentsAsync`, `GetExperimentAsync`)
+also throw `CoolhandException` ("... did not match the expected shape") for a body of the wrong shape.
+Invalid arguments throw `ArgumentException` before any request. Cancelling a `CancellationToken` you
+passed always throws `OperationCanceledException`.
 
 ## Differences from coolhand-node
 
@@ -261,8 +272,12 @@ request. Cancelling a `CancellationToken` you passed always throws `OperationCan
 - **Declared context uses `AsyncLocal<T>`**, so it flows across `await` and into tasks started inside
   the block, like `AsyncLocalStorage`.
 - **Read results are `System.Text.Json.Nodes.JsonNode`** (as coolhand-java uses Jackson's
-  `JsonNode`), plus typed `FeedbackResponse`, `LogResponse`, `ClientFile` and friends where node has
-  named interfaces.
+  `JsonNode`), plus typed `FeedbackResponse`, `LogResponse`, `ClientFile`, `ExperimentDetail` and
+  friends where node has named interfaces. Typed experiment reads keep fields they don't declare in
+  `AdditionalProperties` on every nested record, as node's index signatures do.
+- **Typed experiment reads are validated.** Node returns whatever JSON arrives under its TypeScript
+  types; .NET binds it, so a body of the wrong shape throws `CoolhandException`, and one malformed
+  row fails the whole list page.
 - **Collector string and User-Agent** are `coolhand-csharp-<version>-<method>` and
   `coolhand-csharp/<version>`.
 - **`LlmRequestLogId`** is a string; a legacy integer id goes in `LlmRequestLogNumericId`.
@@ -287,6 +302,7 @@ request. Cancelling a `CancellationToken` you passed always throws `OperationCan
 - [Reading Templates](docs/template-search.md)
 - [Reading Step Templates](docs/step-templates.md)
 - [Reading Workloads](docs/workload-search.md)
+- [Reading Experiments](docs/experiments.md)
 - [Reading Referenced Files](docs/llm-reference-search.md)
 - [Reading the Help Center](docs/help-center.md)
 - [Linking Feedback to an Optimization](docs/feedback-links.md)
