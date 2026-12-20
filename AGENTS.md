@@ -24,6 +24,12 @@ The tests never touch the network, except one loopback round trip through `HttpL
 (`RealSocketTests`). `tests/.../Support/Fakes.cs` has `FakeHandler`, an in-process stand-in for both
 the LLM provider and the Coolhand API, and the tests assert the JSON actually posted.
 
+The one opt-in exception is the live suite (`ExperimentsLiveTests`, marked `[LiveFact]` from
+`Support/LiveFactAttribute.cs`), which runs against a real Coolhand server. It is skipped unless
+`COOLHAND_LIVE_BASE_URL` and the key it needs (`COOLHAND_LIVE_INGEST_KEY` or `COOLHAND_LIVE_API_KEY`) are
+set, so a plain `dotnet test` stays offline. To run it, export those from your shell (never commit a key) and
+`dotnet test Coolhand.sln --filter FullyQualifiedName~ExperimentsLiveTests`.
+
 ## Pull requests
 
 If a PR addresses one or more GitHub issues, prefix the PR title with a `[closes #N]` tag per issue.

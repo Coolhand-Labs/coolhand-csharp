@@ -190,6 +190,14 @@ var ctx = new DeclaredContext { Reporter = "qa-agent" }
 var message = await Coolhand.WithContextAsync(ctx, () => client.Messages.Create(parameters));
 ```
 
+### Experiments (A/B Tests)
+
+Register, list, read and end experiments (`RegisterExperimentAsync`, `ListExperimentsAsync`,
+`GetExperimentAsync`, `GetExperimentByKeyAsync`, `UpdateExperimentAsync`; private API key), report
+Squishling's experiment events through `coolhand.Experiments` (batched, never throws), check
+`ExperimentStatusAsync(key)` before assigning a challenger, and tag captured calls with
+`DeclaredContext.WithExperiment(key, arm, fingerprint)`. See [docs/experiments.md](docs/experiments.md).
+
 ## Configuration Options
 
 | Option | Type | Default | Description |
@@ -267,6 +275,13 @@ request. Cancelling a `CancellationToken` you passed always throws `OperationCan
   `coolhand-csharp/<version>`.
 - **`LlmRequestLogId`** is a string; a legacy integer id goes in `LlmRequestLogNumericId`.
 - **Logging** goes through `CoolhandLog.Sink` instead of `console`.
+- **Experiment events don't keep the process alive.** Node's pending experiment events hold the event
+  loop open until sent; .NET background tasks don't, so call `FlushAsync` (or dispose the client)
+  before exit, as for captured logs. There is no exit hook.
+- **The 128KB experiment-event check allows for escapes.** Both SDKs drop an event over the server's
+  128KB per-event limit when it is queued. Node measures the serialized event; this SDK first allows
+  for the escapes .NET writes that the server doesn't count, so it keeps some events node would drop
+  and drops only those the server would reject.
 
 ## Security
 
@@ -291,6 +306,7 @@ request. Cancelling a `CancellationToken` you passed always throws `OperationCan
 - [Reading the Help Center](docs/help-center.md)
 - [Linking Feedback to an Optimization](docs/feedback-links.md)
 - [Declared Workloads and Templates](docs/declared-workloads.md)
+- [Experiments (A/B Tests)](docs/experiments.md)
 - [Client Files](docs/client-file-upload.md)
 
 ## About Coolhand Labs
