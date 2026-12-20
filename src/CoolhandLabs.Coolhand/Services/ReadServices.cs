@@ -105,7 +105,7 @@ public sealed class StepTemplateService : BaseService
     }
 }
 
-/// <summary>Workloads: list with cost/performance metrics, and upsert by key (<c>/api/v2/workloads</c>).</summary>
+/// <summary>Workloads: list with cost/performance metrics, get one, and upsert by key (<c>/api/v2/workloads</c>).</summary>
 public sealed class WorkloadService : BaseService
 {
     /// <summary>Creates the service.</summary>
@@ -123,6 +123,16 @@ public sealed class WorkloadService : BaseService
         TemplateService.Metrics(q, p.Metrics).Set("page", p.Page).Set("per", p.Per);
         return ListPageAsync(q.AppendTo(ApiEndpoint), "Workload", p.Page, p.Per, ct);
     }
+
+    /// <summary>
+    /// One workload by hashid (private API key): the same fields as a list row, without <c>metrics</c> or
+    /// <c>templates</c>. Archived and system workloads are returned too.
+    /// </summary>
+    /// <exception cref="ArgumentException">If <paramref name="id"/> is blank or a bare <c>.</c>/<c>..</c>.</exception>
+    /// <exception cref="CoolhandHttpException">On a non-2xx status: 401 for a missing, invalid or public key, 404 for an
+    /// unknown id or another client's workload, 504 on a statement timeout (retryable).</exception>
+    public Task<JsonNode> GetWorkloadAsync(string id, CancellationToken ct = default) =>
+        GetJsonAsync(BuildResourceUrl(id, "getWorkload: id must be a non-empty string"), "Workload", ct);
 
     /// <summary>Creates or updates a workload by key (private API key); null on a dry run.</summary>
     public Task<UpsertResult?> UpsertAsync(UpsertWorkloadParams parameters, CancellationToken ct = default)

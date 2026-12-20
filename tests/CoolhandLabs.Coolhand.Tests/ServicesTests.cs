@@ -77,6 +77,47 @@ public class ReadServicesTests
     }
 
     [Fact]
+    public async Task GetWorkloadFetchesOneByEncodedIdWithThePrivateKey()
+    {
+        var api = new FakeHandler
+        {
+            Responder = (_, _) => FakeHandler.Json(200, "{\"id\":\"a/b c\",\"external_key\":null,\"maturity\":\"stable\",\"archive_suggested\":false}"),
+        };
+        var workload = await new WorkloadService(Config(api)).GetWorkloadAsync("a/b c");
+        var request = api.Requests.Single();
+        Assert.Equal(HttpMethod.Get, request.Method);
+        Assert.Equal("/api/v2/workloads/a%2Fb%20c", request.Uri.AbsolutePath);
+        Assert.Equal("", request.Uri.Query);
+        Assert.Equal("ch_key", request.Header("x-api-key"));
+        Assert.Equal("stable", workload["maturity"]!.GetValue<string>());
+        Assert.Null(workload["external_key"]);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("  ")]
+    [InlineData(".")]
+    [InlineData("..")]
+    public void GetWorkloadRejectsIdsThatWouldResolveToTheListRoute(string id)
+    {
+        var api = new FakeHandler();
+        Assert.Throws<ArgumentException>(() => { _ = new WorkloadService(Config(api)).GetWorkloadAsync(id); });
+        Assert.Empty(api.Requests);
+    }
+
+    [Theory]
+    [InlineData(401, "{\"error\":\"Invalid API key\"}")]
+    [InlineData(404, "{\"errors\":{\"base\":[\"Workload not found\"]}}")]
+    [InlineData(504, "{\"errors\":{\"system\":[\"The request timed out\"]}}")]
+    public async Task GetWorkloadMapsErrorStatusesToHttpExceptions(int status, string body)
+    {
+        var api = new FakeHandler { Responder = (_, _) => FakeHandler.Json(status, body) };
+        var e = await Assert.ThrowsAsync<CoolhandHttpException>(() => new WorkloadService(Config(api)).GetWorkloadAsync("wkl_1"));
+        Assert.Equal(status, e.StatusCode);
+        Assert.Contains("Workload request failed (" + status + ")", e.Message);
+    }
+
+    [Fact]
     public async Task UpsertWorkloadSendsOnlyGivenFieldsAndEncodesEachKeySegment()
     {
         var api = new FakeHandler { Responder = (_, _) => FakeHandler.Json(201, "{\"workload\":{\"id\":\"wkl_1\"}}") };

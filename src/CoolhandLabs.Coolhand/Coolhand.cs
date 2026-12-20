@@ -308,6 +308,10 @@ public sealed class Coolhand : IDisposable, IAsyncDisposable
     public Task<Page<JsonNode>> SearchWorkloadsAsync(SearchWorkloadsParams? parameters = null, CancellationToken ct = default) =>
         WorkloadService.SearchWorkloadsAsync(parameters, ct);
 
+    /// <summary>One workload by hashid, without metrics or templates (private API key).</summary>
+    public Task<JsonNode> GetWorkloadAsync(string id, CancellationToken ct = default) =>
+        WorkloadService.GetWorkloadAsync(id, ct);
+
     /// <summary>Creates or updates a workload by key (private API key); null on a dry run.</summary>
     public Task<UpsertResult?> UpsertWorkloadAsync(UpsertWorkloadParams parameters, CancellationToken ct = default) =>
         WorkloadService.UpsertAsync(parameters, ct);
