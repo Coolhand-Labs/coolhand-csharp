@@ -24,10 +24,20 @@ For each request the handler:
 3. copies the request body as the transport sends it (nothing is buffered or re-read);
 4. copies the response body as your code reads it, whether it buffers (`ReadAsStringAsync`,
    `ResponseContentRead`) or streams (`ResponseHeadersRead`, `ReadAsStreamAsync`);
-5. logs the call exactly once, in the background, when the body ends.
+5. logs the call exactly once, in the background, when the body ends, with `duration_ms`.
 
 A transport failure (no response) is not logged, as in coolhand-node. Anything that goes wrong inside
 capture is logged (when not silent) and the request carries on untouched.
+
+## Latency
+
+Each captured call is sent with `raw_request.duration_ms`: the elapsed milliseconds (monotonic
+clock, two decimals) from when the handler saw the request to when the response body ended, so the
+server can record the call's latency. For a streamed response that is the end of the stream, not
+the arrival of the headers; an error response (for example a 429 or 500) carries its real elapsed
+time. A body the host disposes or cancels early is measured to that moment (for a non-streamed body,
+to the end of the background read of the rest), and one logged after the idle timeout is measured
+to the last read (or to the headers, if nothing was read), not the idle wait. A transport failure is not logged at all, so it has no duration.
 
 ## Abandoned streams
 

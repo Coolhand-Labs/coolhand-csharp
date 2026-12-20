@@ -227,6 +227,118 @@ public class HandlerCaptureTests
         Assert.Single(coolhand.Logs);
     }
 
+    private static readonly TimeSpan Pause = TimeSpan.FromMilliseconds(200);
+
+    private static double DurationMs(JsonNode raw) => raw["duration_ms"]!.GetValue<double>();
+
+    [Fact]
+    public async Task SendsTheDurationOfABufferedCall()
+    {
+        await using var coolhand = new FakeCoolhand();
+        using var http = coolhand.Http(new FakeHandler { Delay = Pause, Responder = (_, _) => FakeHandler.Json(200, "{\"ok\":true}") });
+        using var response = await http.PostAsync("https://api.anthropic.com/v1/messages", JsonContent("{}"));
+        var raw = (await coolhand.WaitForLogsAsync(1)).Single()["raw_request"]!;
+        Assert.InRange(DurationMs(raw), Pause.TotalMilliseconds - 20, 10_000);
+    }
+
+    [Fact]
+    public async Task SendsTheRealDurationOfAnErrorResponse()
+    {
+        await using var coolhand = new FakeCoolhand();
+        using var http = coolhand.Http(new FakeHandler { Delay = Pause, Responder = (_, _) => FakeHandler.Json(500, "{\"error\":\"boom\"}") });
+        using var response = await http.PostAsync("https://api.anthropic.com/v1/messages", JsonContent("{}"));
+        var raw = (await coolhand.WaitForLogsAsync(1)).Single()["raw_request"]!;
+        Assert.Equal(500, raw["status_code"]!.GetValue<int>());
+        Assert.InRange(DurationMs(raw), Pause.TotalMilliseconds - 20, 10_000);
+    }
+
+    [Fact]
+    public async Task TheDurationOfAStreamRunsToTheEndOfTheStreamNotTheHeaders()
+    {
+        await using var coolhand = new FakeCoolhand();
+        var events = new[] { "data: one\n\n", "data: two\n\n", "data: three\n\n" };
+        using var http = coolhand.Http(new FakeHandler
+        {
+            Responder = (_, _) => FakeHandler.Stream(200, new SlowStream(new ChunkedStream(events), Pause), "text/event-stream"),
+        });
+        using var response = await http.SendAsync(new HttpRequestMessage(HttpMethod.Post, "https://api.anthropic.com/v1/messages") { Content = JsonContent("{}") },
+            HttpCompletionOption.ResponseHeadersRead);
+        _ = await new StreamReader(await response.Content.ReadAsStreamAsync()).ReadToEndAsync();
+        var raw = (await coolhand.WaitForLogsAsync(1)).Single()["raw_request"]!;
+        Assert.False(raw.AsObject().ContainsKey("stream_incomplete"));
+        // Three chunks and the end-of-stream read each wait one pause; the headers arrived at once.
+        Assert.InRange(DurationMs(raw), Pause.TotalMilliseconds * 4 - 40, 30_000);
+    }
+
+    [Fact]
+    public async Task AnAbandonedStreamReportsTheTimeItRanNotTheTimeItWouldHaveTaken()
+    {
+        await using var coolhand = new FakeCoolhand();
+        var events = new[] { "data: one\n\n", "data: two\n\n", "data: three\n\n", "data: four\n\n" };
+        using var http = coolhand.Http(new FakeHandler
+        {
+            Responder = (_, _) => FakeHandler.Stream(200, new SlowStream(new ChunkedStream(events), Pause), "text/event-stream"),
+        });
+        using (var response = await http.SendAsync(new HttpRequestMessage(HttpMethod.Post, "https://api.anthropic.com/v1/messages") { Content = JsonContent("{}") },
+                   HttpCompletionOption.ResponseHeadersRead))
+        {
+            var stream = await response.Content.ReadAsStreamAsync();
+            Assert.Equal(11, await stream.ReadAsync(new byte[11]));
+        }
+        var raw = (await coolhand.WaitForLogsAsync(1)).Single()["raw_request"]!;
+        Assert.True(raw["stream_incomplete"]!.GetValue<bool>());
+        Assert.InRange(DurationMs(raw), Pause.TotalMilliseconds - 20, Pause.TotalMilliseconds * 4);
+    }
+
+    [Fact]
+    public async Task ANonStreamedBodyDisposedEarlyReportsTheTimeItTookToDrainIt()
+    {
+        await using var coolhand = new FakeCoolhand();
+        var body = new SlowStream(new ChunkedStream(new[] { "{\"id\":", "\"msg_1\"", "}" }), Pause);
+        using var http = coolhand.Http(new FakeHandler { Responder = (_, _) => FakeHandler.Stream(200, body, "application/json") });
+        using (var response = await http.SendAsync(new HttpRequestMessage(HttpMethod.Post, "https://api.anthropic.com/v1/messages") { Content = JsonContent("{}") },
+                   HttpCompletionOption.ResponseHeadersRead))
+        {
+            _ = await (await response.Content.ReadAsStreamAsync()).ReadAsync(new byte[3]);
+        }
+        var raw = (await coolhand.WaitForLogsAsync(1)).Single()["raw_request"]!;
+        Assert.Equal("msg_1", raw["response_body"]!["id"]!.GetValue<string>());
+        // One paused read before the dispose, then three more (two chunks and the end) while it drains.
+        Assert.InRange(DurationMs(raw), Pause.TotalMilliseconds * 4 - 40, 30_000);
+    }
+
+    [Fact]
+    public async Task AStreamThatFailsMidwayStillReportsItsDuration()
+    {
+        await using var coolhand = new FakeCoolhand();
+        var stream = new SlowStream(new ChunkedStream(new[] { "data: one\n\n" }, new IOException("connection reset")), Pause);
+        using var http = coolhand.Http(new FakeHandler { Responder = (_, _) => FakeHandler.Stream(200, stream, "text/event-stream") });
+        using var response = await http.SendAsync(new HttpRequestMessage(HttpMethod.Post, "https://api.anthropic.com/v1/messages") { Content = JsonContent("{}") },
+            HttpCompletionOption.ResponseHeadersRead);
+        await Assert.ThrowsAsync<IOException>(async () => await new StreamReader(await response.Content.ReadAsStreamAsync()).ReadToEndAsync());
+        var raw = (await coolhand.WaitForLogsAsync(1)).Single()["raw_request"]!;
+        Assert.True(raw["stream_incomplete"]!.GetValue<bool>());
+        Assert.InRange(DurationMs(raw), Pause.TotalMilliseconds * 2 - 40, 30_000);
+    }
+
+    [Fact]
+    public async Task AnIdleTimeoutDoesNotCountTheWaitInTheDuration()
+    {
+        var idle = TimeSpan.FromMilliseconds(1500);
+        await using var coolhand = new FakeCoolhand(o => o with { CaptureIdleTimeout = idle });
+        using var http = coolhand.Http(new FakeHandler
+        {
+            Responder = (_, _) => FakeHandler.Stream(200, new ChunkedStream(new[] { "data: a\n\n", "data: b\n\n" }), "text/event-stream"),
+        });
+        using var response = await http.SendAsync(new HttpRequestMessage(HttpMethod.Post, "https://api.anthropic.com/v1/messages") { Content = JsonContent("{}") },
+            HttpCompletionOption.ResponseHeadersRead);
+        var stream = await response.Content.ReadAsStreamAsync();
+        Assert.Equal(9, await stream.ReadAsync(new byte[9]));
+        var raw = (await coolhand.WaitForLogsAsync(1)).Single()["raw_request"]!;
+        Assert.True(raw["stream_incomplete"]!.GetValue<bool>());
+        Assert.InRange(DurationMs(raw), 0, idle.TotalMilliseconds / 2);
+    }
+
     [Fact]
     public async Task DecodesCompressedResponsesForTheLogOnly()
     {
