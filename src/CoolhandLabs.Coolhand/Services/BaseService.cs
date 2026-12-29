@@ -64,6 +64,14 @@ public abstract class BaseService
     internal static readonly TimeSpan UploadRequestTimeout = TimeSpan.FromMinutes(10);
     internal const string DefaultBaseUrl = "https://coolhandlabs.com";
 
+    // The most response body a Coolhand call will hold in memory. The API's JSON replies are far smaller
+    // and the largest file it serves (a client file) is 20 MB, so this only stops a misbehaving or
+    // compromised baseUrl (or a proxy in front of it) from making one read buffer without limit.
+    internal const int MaxResponseBytes = CappedBuffer.MaxBytes;
+
+    // How much of an error body is read; Excerpt uses only the first 2000 characters.
+    internal const int ErrorBodyReadLimit = 64 * 1024;
+
     private static readonly Lazy<HttpClient> SharedClient = new(() => new HttpClient(new SocketsHttpHandler
     {
         AllowAutoRedirect = false,
@@ -246,20 +254,80 @@ public abstract class BaseService
         return data;
     }
 
-    private async Task<HttpResponseMessage> SendRawAsync(HttpRequestMessage request, TimeSpan timeout, CancellationToken ct)
+    /// <summary>A response whose body is already read (bounded); dispose it to release the connection.</summary>
+    private sealed class ReadResponse(HttpResponseMessage response, byte[] body) : IDisposable
+    {
+        public HttpResponseMessage Response { get; } = response;
+
+        /// <summary>The whole body of a 2xx response, or the first <see cref="ErrorBodyReadLimit"/> bytes of any other.</summary>
+        public byte[] Body { get; } = body;
+
+        public void Dispose() => Response.Dispose();
+    }
+
+    private sealed class ResponseTooLargeException()
+        : Exception("response body is larger than " + MaxResponseBytes.ToString(CultureInfo.InvariantCulture) + " bytes");
+
+    /// <summary>
+    /// Sends <paramref name="request"/> and reads the body, all within <paramref name="timeout"/>. A 2xx body
+    /// past <see cref="MaxResponseBytes"/> fails with <see cref="ResponseTooLargeException"/> (an over-cap
+    /// <c>Content-Length</c> before reading anything), and the download stops at once; any other body is read
+    /// only up to <see cref="ErrorBodyReadLimit"/> bytes, as that is all an error message shows.
+    /// </summary>
+    private async Task<ReadResponse> SendAndReadAsync(HttpRequestMessage request, TimeSpan timeout, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(timeout);
+        HttpResponseMessage? response = null;
         try
         {
-            var response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cts.Token).ConfigureAwait(false);
-            return response;
+            response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+            var succeeded = (int)response.StatusCode is >= 200 and < 300;
+            var body = await ReadBodyAsync(response.Content, succeeded, cts.Token).ConfigureAwait(false);
+            return new ReadResponse(response, body);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
+            response?.Dispose();
             throw new TimeoutException("The request timed out after " + ((long)timeout.TotalMilliseconds).ToString(CultureInfo.InvariantCulture) + "ms");
         }
+        catch
+        {
+            response?.Dispose();
+            throw;
+        }
+    }
+
+    private static async Task<byte[]> ReadBodyAsync(HttpContent content, bool wholeBody, CancellationToken ct)
+    {
+        if (wholeBody && content.Headers.ContentLength > MaxResponseBytes) throw new ResponseTooLargeException();
+        var limit = wholeBody ? MaxResponseBytes : ErrorBodyReadLimit;
+        // Disposing the stream before its end abandons the rest of the download.
+        var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        await using (stream.ConfigureAwait(false))
+        {
+            var body = new MemoryStream();
+            var chunk = new byte[16 * 1024];
+            while (true)
+            {
+                // A whole body reads one byte past the cap to notice it is over; an error body just stops at its limit.
+                var room = limit - (int)body.Length + (wholeBody ? 1 : 0);
+                if (room <= 0) break;
+                var n = await stream.ReadAsync(chunk.AsMemory(0, Math.Min(chunk.Length, room)), ct).ConfigureAwait(false);
+                if (n == 0) break;
+                body.Write(chunk, 0, n);
+                if (wholeBody && body.Length > MaxResponseBytes) throw new ResponseTooLargeException();
+            }
+            return body.ToArray();
+        }
+    }
+
+    /// <summary>UTF-8 text of a response body; a leading BOM is dropped, as <c>ReadAsStringAsync</c> does.</summary>
+    private static string BodyText(byte[] body)
+    {
+        var bom = body.Length >= 3 && body[0] == 0xEF && body[1] == 0xBB && body[2] == 0xBF ? 3 : 0;
+        return Encoding.UTF8.GetString(body, bom, body.Length - bom);
     }
 
     /// <summary>
@@ -323,9 +391,9 @@ public abstract class BaseService
         try
         {
             using var request = build();
-            using var response = await SendRawAsync(request, timeout, ct).ConfigureAwait(false);
-            var text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            var status = (int)response.StatusCode;
+            using var response = await SendAndReadAsync(request, timeout, ct).ConfigureAwait(false);
+            var text = BodyText(response.Body);
+            var status = (int)response.Response.StatusCode;
             if (status >= 200 && status < 300)
             {
                 if (!Json.TryParse(text, out var parsed))
@@ -363,7 +431,7 @@ public abstract class BaseService
     internal async Task<RawResponse> FetchWithHeadersAsync(HttpRequestMessage request, string errorPrefix, CancellationToken ct)
     {
         var (bytes, headers, status) = await SendCheckedAsync(request, errorPrefix, ct).ConfigureAwait(false);
-        return new RawResponse(Encoding.UTF8.GetString(bytes), headers, status);
+        return new RawResponse(BodyText(bytes), headers, status);
     }
 
     /// <summary>Like <see cref="FetchWithHeadersAsync"/>, but returns raw bytes (for file downloads).</summary>
@@ -376,15 +444,13 @@ public abstract class BaseService
     private async Task<(byte[] Bytes, ResponseHeaders Headers, int Status)> SendCheckedAsync(HttpRequestMessage request, string errorPrefix,
         CancellationToken ct)
     {
-        HttpResponseMessage response;
-        byte[] bytes;
+        ReadResponse read;
         try
         {
             using (request)
             {
-                response = await SendRawAsync(request, RequestTimeout, ct).ConfigureAwait(false);
+                read = await SendAndReadAsync(request, RequestTimeout, ct).ConfigureAwait(false);
             }
-            bytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -394,15 +460,15 @@ public abstract class BaseService
         {
             throw ScrubbedError(errorPrefix, e);
         }
-        using (response)
+        using (read)
         {
-            var status = (int)response.StatusCode;
+            var status = (int)read.Response.StatusCode;
             if (status >= 300 && status < 400) throw new CoolhandException(errorPrefix + ": redirect (" + status + ") not followed");
             if (status < 200 || status >= 300)
             {
-                throw new CoolhandHttpException(errorPrefix + " (" + status + "): " + Excerpt(Encoding.UTF8.GetString(bytes)), status);
+                throw new CoolhandHttpException(errorPrefix + " (" + status + "): " + Excerpt(BodyText(read.Body)), status);
             }
-            return (bytes, ResponseHeaders.From(response), status);
+            return (read.Body, ResponseHeaders.From(read.Response), status);
         }
     }
 

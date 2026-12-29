@@ -242,6 +242,77 @@ public class CappedBufferTests
     }
 }
 
+public class CapturedTextTests
+{
+    private static string Decode(byte[] bytes, bool truncated) => CappedBuffer.DecodeCapturedText(bytes, truncated);
+
+    [Theory]
+    [InlineData("a\u00e9", 2, "a")]          // 2-byte character cut after its lead
+    [InlineData("a\u20ac", 2, "a")]          // 3-byte character cut after 1 byte
+    [InlineData("a\u20ac", 3, "a")]          // ... and after 2
+    [InlineData("a\U0001F600", 2, "a")]      // 4-byte character cut after 1 byte
+    [InlineData("a\U0001F600", 3, "a")]      // ... after 2
+    [InlineData("a\U0001F600", 4, "a")]      // ... and after 3
+    public void ACutThroughACharacterDropsTheIncompleteCharacter(string text, int keep, string expected) =>
+        Assert.Equal(expected, Decode(Encoding.UTF8.GetBytes(text).Take(keep).ToArray(), truncated: true));
+
+    [Theory]
+    [InlineData("a\u00e9")]
+    [InlineData("a\u20ac")]
+    [InlineData("a\U0001F600")]
+    [InlineData("abc")]
+    [InlineData("")]
+    public void ACutAtACharacterBoundaryKeepsEverything(string text) =>
+        Assert.Equal(text, Decode(Encoding.UTF8.GetBytes(text), truncated: true));
+
+    [Fact]
+    public void AnUntruncatedBodyIsDecodedAsIs()
+    {
+        var cut = Encoding.UTF8.GetBytes("a\u00e9").Take(2).ToArray();
+        Assert.Equal("a\uFFFD", Decode(cut, truncated: false));
+    }
+
+    [Fact]
+    public void InvalidBytesAtTheEndAreNotMistakenForAPendingCharacter()
+    {
+        Assert.Equal("a\uFFFD", Decode(new byte[] { (byte)'a', 0xFF }, truncated: true));
+        Assert.Equal("a\uFFFD", Decode(new byte[] { (byte)'a', 0xC0 }, truncated: true));
+        // E0 80 can never start a valid character, so it is not "pending".
+        Assert.Equal("a\uFFFD\uFFFD", Decode(new byte[] { (byte)'a', 0xE0, 0x80 }, truncated: true));
+        // A lone continuation byte is invalid, not pending.
+        Assert.Equal("a\uFFFD", Decode(new byte[] { (byte)'a', 0x80 }, truncated: true));
+    }
+
+    [Fact]
+    public void ABufferCutByItsCapDecodesWithoutAStrayReplacementCharacter()
+    {
+        var buffer = new CappedBuffer(4);
+        buffer.Push(Encoding.UTF8.GetBytes("ab\u20ac")); // 5 bytes: the euro sign is cut after 2 of its 3 bytes
+        Assert.True(buffer.IsTruncated);
+        Assert.Equal("ab", buffer.Text());
+    }
+
+    [Fact]
+    public void ADecodedStreamCutAtTheOutputCapHasNoStrayCharacterEither()
+    {
+        // 3-byte characters never line up with the cap, so inflating past it cuts one mid-character.
+        var text = new string('\u20ac', CappedBuffer.MaxBytes / 3 + 10);
+        var output = new MemoryStream();
+        using (var z = new GZipStream(output, CompressionLevel.Fastest, leaveOpen: true)) z.Write(Encoding.UTF8.GetBytes(text));
+        var decoded = Decompress.Run(output.ToArray(), "gzip", null, false);
+        Assert.DoesNotContain('\uFFFD', decoded);
+        Assert.Equal(CappedBuffer.MaxBytes / 3, decoded.Length);
+    }
+
+    [Fact]
+    public void ARawBufferCutMidCharacterIsTrimmedWhenFlaggedTruncated()
+    {
+        var cut = Encoding.UTF8.GetBytes("ok\u20ac").Take(3).ToArray();
+        Assert.Equal("ok", Decompress.Run(cut, null, null, false, truncated: true));
+        Assert.Equal("ok", Decompress.Run(cut, "zstd", null, false, truncated: true));
+    }
+}
+
 public class DecompressTests
 {
     private static byte[] Compress(string text, Func<Stream, Stream> wrap)
