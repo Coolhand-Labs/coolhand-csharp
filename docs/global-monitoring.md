@@ -41,7 +41,13 @@ capture is logged (when not silent) and the request carries on untouched.
 
 Compressed responses (gzip, deflate, Brotli) are decoded for the log when the inner handler did not
 already decompress them; a partial body is decoded as far as the bytes allow. Bodies are capped at
-50 MiB.
+50 MiB. When the cap cuts a body in the middle of a UTF-8 character, the incomplete character is
+dropped from the logged copy instead of being logged as `U+FFFD`; the host always receives the full
+body.
+
+Responses from the Coolhand API itself are bounded the same way: a success body past 50 MiB (or a
+`Content-Length` over it) fails the call and stops the download, and an error body is read only up to
+its first 64 KiB.
 
 ## Redaction
 

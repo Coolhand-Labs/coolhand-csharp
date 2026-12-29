@@ -167,7 +167,7 @@ public sealed class CaptureSession
     /// <summary>Records (up to 50 MiB of) the request body. Call before the response arrives.</summary>
     public void RequestBody(ReadOnlySpan<byte> bytes) => _requestBuffer.Push(bytes);
 
-    internal string? RequestText() => _requestBuffer.Size == 0 ? null : Encoding.UTF8.GetString(_requestBuffer.ToArray());
+    internal string? RequestText() => _requestBuffer.Size == 0 ? null : _requestBuffer.Text();
 
     /// <summary>
     /// The response arrived: returns the capture its body must be fed through. The call is logged once
@@ -304,7 +304,7 @@ public sealed class ResponseCapture
             var patterns = monitor.Patterns;
             var requestBody = BodyParser.ParseAndSanitize(_session.RequestText(), patterns.SanitizeBody,
                 e => monitor.Log.Info("⚠️ Request body sanitize failed for call #" + _session.Id + ": " + e.Message));
-            var text = Decompress.Run(_buffer.ToArray(), Header("content-encoding"), monitor.Log.Info, incomplete);
+            var text = Decompress.Run(_buffer.ToArray(), Header("content-encoding"), monitor.Log.Info, incomplete, _buffer.IsTruncated);
             var responseBody = BodyParser.ParseAndSanitize(text, patterns.SanitizeBody,
                 e => monitor.Log.Info("⚠️ Response body sanitize failed for call #" + _session.Id + ": " + e.Message));
             var callData = new CallData

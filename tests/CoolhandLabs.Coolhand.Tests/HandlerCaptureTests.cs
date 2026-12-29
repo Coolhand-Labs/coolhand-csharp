@@ -242,6 +242,20 @@ public class HandlerCaptureTests
     }
 
     [Fact]
+    public async Task ACappedBodyIsLoggedWithoutAStrayReplacementCharacterAndTheCallerStillGetsEverything()
+    {
+        await using var coolhand = new FakeCoolhand();
+        // 3-byte characters never line up with the 50 MiB cap, so the cap cuts one in two.
+        var body = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("\u20ac", 50 * 1024 * 1024 / 3 + 100)));
+        using var http = coolhand.Http(new FakeHandler { Responder = (_, _) => FakeHandler.Bytes(200, body, "text/plain; charset=utf-8") });
+        using var response = await http.PostAsync("https://api.anthropic.com/v1/messages", JsonContent("{}"));
+        Assert.Equal(body.Length, (await response.Content.ReadAsByteArrayAsync()).Length); // untouched
+        var logged = (await coolhand.WaitForLogsAsync(1)).Single()["raw_request"]!["response_body"]!.GetValue<string>();
+        Assert.DoesNotContain('\uFFFD', logged);
+        Assert.Equal(50 * 1024 * 1024 / 3, logged.Length);
+    }
+
+    [Fact]
     public async Task CallsWithoutABodyAreCaptured()
     {
         await using var coolhand = new FakeCoolhand();

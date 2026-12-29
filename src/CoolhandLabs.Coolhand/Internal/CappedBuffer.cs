@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace CoolhandLabs.Internal;
 
 /// <summary>
@@ -85,5 +87,55 @@ internal sealed class CappedBuffer
     public byte[] ToArray()
     {
         lock (_lock) return _buffer.ToArray();
+    }
+
+    /// <summary>The captured bytes as text; a cap that cut the body mid-character does not leave a stray U+FFFD.</summary>
+    public string Text()
+    {
+        lock (_lock) return DecodeCapturedText(_buffer.ToArray(), _truncated);
+    }
+
+    /// <summary>
+    /// UTF-8 text from captured bytes. When <paramref name="truncated"/> (a size cap cut the bytes off), an
+    /// incomplete character at the very end is dropped instead of becoming U+FFFD; invalid bytes elsewhere
+    /// still decode to U+FFFD. Only the captured copy changes, never what the host receives.
+    /// </summary>
+    public static string DecodeCapturedText(byte[] bytes, bool truncated) =>
+        Encoding.UTF8.GetString(bytes, 0, truncated ? CompleteLength(bytes) : bytes.Length);
+
+    /// <summary>Length of <paramref name="bytes"/> without a trailing, valid-so-far but unfinished UTF-8 sequence.</summary>
+    private static int CompleteLength(byte[] bytes)
+    {
+        var end = bytes.Length;
+        // A sequence is at most 4 bytes, so its lead byte is one of the last 3 (an unfinished one is at most 3 long).
+        for (var back = 1; back <= 3 && back <= end; back++)
+        {
+            var b = bytes[end - back];
+            if ((b & 0xC0) == 0x80) continue; // continuation byte: keep looking for its lead
+            var needed = b switch
+            {
+                >= 0xC2 and <= 0xDF => 2,
+                >= 0xE0 and <= 0xEF => 3,
+                >= 0xF0 and <= 0xF4 => 4,
+                _ => 0, // ASCII or an invalid lead byte: nothing is pending
+            };
+            if (needed <= back) return end;
+            // The byte after the lead has a narrower range for some leads (no overlongs, surrogates or > U+10FFFF).
+            if (back >= 2)
+            {
+                var second = bytes[end - back + 1];
+                var (low, high) = b switch
+                {
+                    0xE0 => (0xA0, 0xBF),
+                    0xED => (0x80, 0x9F),
+                    0xF0 => (0x90, 0xBF),
+                    0xF4 => (0x80, 0x8F),
+                    _ => (0x80, 0xBF),
+                };
+                if (second < low || second > high) return end;
+            }
+            return end - back;
+        }
+        return end;
     }
 }
